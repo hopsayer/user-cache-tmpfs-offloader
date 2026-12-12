@@ -2,3 +2,10 @@
 - [ ] Support adding arbitrary user directories (e.g., browser caches, temp build dirs) dynamically during installation or via config
 - [ ] Add optional log output or desktop notification when FIFO rotation triggers
 - [ ] Package for native distribution repositories (Arch Linux AUR `PKGBUILD` using `user-tmpfiles.d` / `.pkg.tar.zst`, Debian/Ubuntu `.deb`)
+- [ ] Optional rootless mode (`./install.sh --no-root` or `--user-only`):
+      - Approach: Replace target dirs with symlinks pointing to `$XDG_RUNTIME_DIR` (`/run/user/$UID/...`) instead of system `.mount` units (true `tmpfs` mount requires `CAP_SYS_ADMIN`; FUSE/userns is too heavy).
+      - Caveats to handle/document:
+        1. `$XDG_RUNTIME_DIR` defaults to 10% of RAM and is shared with PipeWire/Wayland/systemd (FIFO thresholds must scale dynamically or stay conservative).
+        2. Flatpak/Snap sandboxes and some apps reject symlinks pointing outside `$HOME`.
+        3. `/dev/shm` is an alternative, but lacks per-user quota isolation by default.
+
