@@ -59,3 +59,7 @@ To completely revert changes and return directories back to regular disk storage
 ```bash
 ./uninstall.sh
 ```
+
+## Contributing (Help Wanted)
+
+Pull requests and feature ideas are welcome! If you'd like to improve configurability or add support for custom directories, check out [`TODO.txt`](TODO.txt) for planned enhancements.
