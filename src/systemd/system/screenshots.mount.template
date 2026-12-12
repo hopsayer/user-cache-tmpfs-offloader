@@ -1,0 +1,12 @@
+[Unit]
+Description=Mount screenshots directory in tmpfs for {{USER}}
+After=local-fs.target
+
+[Mount]
+What=tmpfs
+Where={{HOME}}/Pictures/Screenshots
+Type=tmpfs
+Options=rw,noexec,nosuid,nodev,size=256M,uid={{UID}},gid={{GID}},mode=0700
+
+[Install]
+WantedBy=local-fs.target

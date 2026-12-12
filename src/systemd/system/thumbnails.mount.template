@@ -1,0 +1,12 @@
+[Unit]
+Description=Mount thumbnails cache in tmpfs for {{USER}}
+After=local-fs.target
+
+[Mount]
+What=tmpfs
+Where={{HOME}}/.cache/thumbnails
+Type=tmpfs
+Options=rw,noexec,nosuid,nodev,size=512M,uid={{UID}},gid={{GID}},mode=0700
+
+[Install]
+WantedBy=local-fs.target

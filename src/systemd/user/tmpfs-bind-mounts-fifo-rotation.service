@@ -1,0 +1,13 @@
+[Unit]
+Description=Instant FIFO rotation for tmpfs directories (thumbnails and screenshots)
+After=graphical-session.target
+ConditionPathExists=/usr/bin/inotifywait
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tmpfs-bind-mounts-fifo-rotation.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
