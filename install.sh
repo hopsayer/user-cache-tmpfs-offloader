@@ -108,10 +108,14 @@ select_screenshots_dir() {
     fi
 
     read -r -p "Enter number, full path, or leave empty to skip: " choice || choice=""
+    # Accept "~/x" and relative input; systemd units need absolute paths.
+    choice="${choice/#\~/$HOME}"
     if [[ -z "$choice" ]]; then
         SCREENSHOTS_DIR=""
     elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#subdirs[@]} )); then
         SCREENSHOTS_DIR="${subdirs[$((choice-1))]}"
+    elif [[ "$choice" != /* ]]; then
+        SCREENSHOTS_DIR="$PWD/$choice"
     else
         SCREENSHOTS_DIR="$choice"
     fi
@@ -120,7 +124,10 @@ select_screenshots_dir() {
 # Resolve screenshots path or skip it (no guessing).
 resolve_screenshots_dir() {
     if [[ -n "$SCREENSHOTS_DIR_ARG" ]]; then
-        SCREENSHOTS_DIR="$SCREENSHOTS_DIR_ARG"
+        SCREENSHOTS_DIR="${SCREENSHOTS_DIR_ARG/#\~/$HOME}"
+        if [[ "$SCREENSHOTS_DIR" != /* ]]; then
+            SCREENSHOTS_DIR="$PWD/$SCREENSHOTS_DIR"
+        fi
         return 0
     fi
     if [[ ! -t 0 ]]; then
@@ -162,6 +169,12 @@ fi
 
 if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
     resolve_screenshots_dir
+    # Normalize ".." / "." and trailing slashes for the systemd unit name.
+    if [[ -n "$SCREENSHOTS_DIR" ]]; then
+        SCREENSHOTS_DIR="$(realpath -m -- "$SCREENSHOTS_DIR" 2>/dev/null || printf '%s' "$SCREENSHOTS_DIR")"
+    fi
+    # Normalize "a/../b" and trailing slashes for the unit name.
+    [[ -n "$SCREENSHOTS_DIR" ]] && SCREENSHOTS_DIR="$(cd "$SCREENSHOTS_DIR" 2>/dev/null && pwd || echo "$SCREENSHOTS_DIR")"
     if [[ -z "$SCREENSHOTS_DIR" ]]; then
         # --no-thumbnails + skipped screenshots would leave nothing to install.
         if [[ "$ENABLE_THUMBNAILS" != "1" ]]; then
