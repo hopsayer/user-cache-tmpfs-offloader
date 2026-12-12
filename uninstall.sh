@@ -15,9 +15,17 @@ if [[ -f "$STATE_FILE" ]]; then
 else
     echo "Warning: state file not found, using fallback paths." >&2
     THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
-    SCREENSHOTS_DIR="$HOME/Pictures/Screenshots"
+    SCREENSHOTS_DIR=""
     THUMBNAILS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$THUMBNAILS_DIR")"
-    SCREENSHOTS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$SCREENSHOTS_DIR")"
+    SCREENSHOTS_MOUNT_UNIT=""
+fi
+
+# Older state files have no ENABLE_* keys: treat a path/unit as enabled then.
+if [[ -z "${ENABLE_THUMBNAILS:-}" ]]; then
+    if [[ -n "${THUMBNAILS_MOUNT_UNIT:-}" ]]; then ENABLE_THUMBNAILS=1; else ENABLE_THUMBNAILS=0; fi
+fi
+if [[ -z "${ENABLE_SCREENSHOTS:-}" ]]; then
+    if [[ -n "${SCREENSHOTS_MOUNT_UNIT:-}" ]]; then ENABLE_SCREENSHOTS=1; else ENABLE_SCREENSHOTS=0; fi
 fi
 
 echo ">>> 1. Stopping and removing user FIFO service..."
@@ -27,12 +35,18 @@ rm -f "$HOME/.local/bin/tmpfs-bind-mounts-fifo-rotation.sh"
 systemctl --user daemon-reload
 
 echo ">>> 2. Unmounting and removing system .mount units (requires sudo)..."
-sudo systemctl disable --now "$THUMBNAILS_MOUNT_UNIT" 2>/dev/null || true
-sudo rm -f "/etc/systemd/system/$THUMBNAILS_MOUNT_UNIT"
+if [[ "$ENABLE_THUMBNAILS" == "1" && -n "${THUMBNAILS_MOUNT_UNIT:-}" ]]; then
+    sudo systemctl disable --now "$THUMBNAILS_MOUNT_UNIT" 2>/dev/null || true
+    sudo rm -f "/etc/systemd/system/$THUMBNAILS_MOUNT_UNIT"
+else
+    echo "Thumbnails mount unit skipped (not enabled)."
+fi
 
-if [[ -n "$SCREENSHOTS_MOUNT_UNIT" ]]; then
+if [[ "$ENABLE_SCREENSHOTS" == "1" && -n "${SCREENSHOTS_MOUNT_UNIT:-}" ]]; then
     sudo systemctl disable --now "$SCREENSHOTS_MOUNT_UNIT" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$SCREENSHOTS_MOUNT_UNIT"
+else
+    echo "Screenshots mount unit skipped (not enabled)."
 fi
 
 sudo systemctl daemon-reload

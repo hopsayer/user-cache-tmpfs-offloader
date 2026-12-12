@@ -10,13 +10,13 @@ Cross-distro installer that offloads `~/.cache/thumbnails` and the XDG screensho
 
 ## How It Works
 
-The installer dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the resolved paths in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install and uninstall operations use the same XDG-derived paths even if the locale changes.
+The installer dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the resolved paths plus the `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` switches in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same XDG-derived paths and target selection even if the locale changes.
 
-1. **Systemd RAM Mounts:** Deploys two system `.mount` units that bind `~/.cache/thumbnails` (capped at **512 MB**) and the auto-detected XDG screenshots directory, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана` (capped at **256 MB**), to `tmpfs` at boot with strict user-only permissions (`0700`).
-2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait`. Whenever new files appear and directory usage crosses the soft threshold (**450 MB** for thumbnails, **220 MB** for screenshots), the oldest files are automatically pruned.
+1. **Systemd RAM Mounts:** Deploys up to two system `.mount` units that bind `~/.cache/thumbnails` (capped at **512 MB**) and the chosen screenshots directory, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана` (capped at **256 MB**), to `tmpfs` at boot with strict user-only permissions (`0700`). Only the selected targets get a unit, a directory cleanup and a mount; disabled targets are left completely untouched.
+2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on the enabled targets only. Whenever new files appear and directory usage crosses the soft threshold (**450 MB** for thumbnails, **220 MB** for screenshots), the oldest files are automatically pruned.
 
 > [!WARNING]
-All existing files in `~/.cache/thumbnails` and the screenshots directory are wiped during installation, and any new files saved there will be **permanently lost upon reboot or shutdown**. Do not use this for screenshots you intend to keep long-term without moving them elsewhere. That said, it is good practice to sort and move important captures explicitly anyway - rather than letting them accumulate in a shapeless pile.
+All existing files in the enabled target directories are wiped during installation, and any new files saved there will be **permanently lost upon reboot or shutdown**. Do not use this for screenshots you intend to keep long-term without moving them elsewhere. That said, it is good practice to sort and move important captures explicitly anyway - rather than letting them accumulate in a shapeless pile.
 
 
 ## Structure
@@ -29,7 +29,7 @@ All existing files in `~/.cache/thumbnails` and the screenshots directory are wi
 │   └── systemd/
 │       ├── system/
 │       │   ├── thumbnails.mount.template               # System tmpfs mount template (~/.cache/thumbnails)
-│       │   └── screenshots.mount.template              # System tmpfs mount template (auto-detected XDG screenshots directory)
+│       │   └── screenshots.mount.template              # System tmpfs mount template (chosen screenshots directory)
 │       └── user/
 │           └── tmpfs-bind-mounts-fifo-rotation.service # User systemd service unit
 ├── install.sh                                          # Automated deployment for current user (USER / UID)
@@ -63,6 +63,52 @@ git clone https://github.com/hopsayer/user-cache-tmpfs-offloader.git
 cd user-cache-tmpfs-offloader
 ./install.sh
 ```
+
+### Choosing directories
+
+Run without flags and the installer asks interactively (plain Bash prompts, no `whiptail` or other extra dependencies):
+
+```text
+Enable thumbnails tmpfs offload (/home/user/.cache/thumbnails)? [Y/n]:
+Enable screenshots tmpfs offload? [Y/n]:
+```
+
+Pressing Enter accepts the default (yes). Pressing Enter on both prompts keeps the behaviour of earlier versions: both directories are enabled.
+
+If screenshots are enabled and `--screenshots-dir` was not passed, the installer lists the subdirectories of your XDG Pictures directory and asks once:
+
+```text
+Pictures dir: /home/user/Изображения
+Subdirectories found:
+  1) /home/user/Изображения/Снимки экрана
+  2) /home/user/Изображения/Screenshots
+Enter number, full path, or leave empty to skip:
+```
+
+Enter a number to pick one of the listed directories, a full path to use something else, or nothing to skip screenshots. Localized directory names are never guessed: if nothing is entered non-interactively and no path was given, the screenshots target is skipped with a warning.
+
+If both targets end up disabled, the installer prints `Nothing selected, exiting.` and changes nothing (no `sudo`, no cleanup, no `paths.env`).
+
+### Flags
+
+Useful for scripted or non-interactive installs. When flags conflict, the **last one wins**.
+
+| Flag | Effect |
+| --- | --- |
+| `--only-thumbnails`, `--no-screenshots` | Enable thumbnails, disable screenshots. `SCREENSHOTS_DIR` and `SCREENSHOTS_MOUNT_UNIT` stay empty in `paths.env`; that directory is never touched and no unit is created for it. |
+| `--only-screenshots`, `--no-thumbnails` | Enable screenshots, disable thumbnails. |
+| `--all` | Enable both targets (default when run non-interactively without flags). |
+| `--screenshots-dir PATH` | Use `PATH` as the screenshots directory instead of asking. |
+
+Examples:
+
+```bash
+./install.sh --only-thumbnails
+./install.sh --all --screenshots-dir "$HOME/Pictures/Screenshots"
+./install.sh --only-screenshots --screenshots-dir "$HOME/Screenshots"
+```
+
+`uninstall.sh` and the FIFO rotation worker read `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` from `paths.env` and only handle the enabled targets (state files from older versions without these keys are treated as "both enabled").
 
 To completely revert changes and return directories back to regular disk storage:
 
