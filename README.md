@@ -1,6 +1,6 @@
-# tmpfs Mounts with Instant FIFO Rotation (Automatic Installer)
+# user-cache-tmpfs-offloader
 
-Cross-distro installer that offloads `~/.cache/thumbnails` and `~/Pictures/Screenshots` to RAM (`tmpfs`) via systemd `.mount` units and sets up a lightweight `inotifywait` user service for real-time FIFO rotation.
+Cross-distro installer that offloads `~/.cache/thumbnails` and `~/Pictures/Screenshots` to RAM (`tmpfs`) via systemd `.mount` units and sets up a lightweight `inotifywait` user service for real-time FIFO size rotation.
 
 ## Structure
 
@@ -40,10 +40,11 @@ Anyway, both the installer and the resulting `.sh` / `.service` files contain ch
 
 ## Installation, Testing & Removal
 
-Run as a regular user (the script will prompt for `sudo` only when creating system `.mount` units):
+Clone the repository and run as a regular user (the script will prompt for `sudo` only when creating system `.mount` units):
 
 ```bash
-chmod +x install.sh uninstall.sh test.sh
+git clone https://github.com/hopsayer/user-cache-tmpfs-offloader.git
+cd user-cache-tmpfs-offloader
 ./install.sh
 ```
 
