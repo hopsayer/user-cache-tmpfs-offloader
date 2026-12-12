@@ -1,8 +1,21 @@
 #!/bin/bash
 set -e
 
-THUMB_DIR="$HOME/.cache/thumbnails"
-SCREEN_DIR="$HOME/Pictures/Screenshots"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
+STATE_FILE="$STATE_HOME/paths.env"
+
+if [[ -f "$STATE_FILE" ]]; then
+    # shellcheck source=/dev/null
+    source "$STATE_FILE"
+else
+    THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
+    SCREENSHOTS_DIR="$HOME/Pictures/Screenshots"
+    THUMBNAILS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$THUMBNAILS_DIR")"
+    SCREENSHOTS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$SCREENSHOTS_DIR")"
+fi
+
+THUMB_DIR="$THUMBNAILS_DIR"
+SCREEN_DIR="$SCREENSHOTS_DIR"
 SERVICE_NAME="tmpfs-bind-mounts-fifo-rotation.service"
 
 cleanup() {
@@ -21,6 +34,15 @@ for dir in "$THUMB_DIR" "$SCREEN_DIR"; do
     fi
     echo "[PASS] $dir is mounted in tmpfs."
 done
+
+# 1b. Check that paths with spaces/non-ASCII are escaped into unit names
+if [[ "$SCREEN_DIR" == *" "* ]] || printf '%s' "$SCREEN_DIR" | LC_ALL=C grep -q '[^ -~]'; then
+    if [[ "$SCREENSHOTS_MOUNT_UNIT" == *" "* ]] || printf '%s' "$SCREENSHOTS_MOUNT_UNIT" | LC_ALL=C grep -q '[^ -~]'; then
+        echo "[FAIL] systemd mount unit name was not escaped correctly: $SCREENSHOTS_MOUNT_UNIT" >&2
+        exit 1
+    fi
+    echo "[PASS] Non-ASCII/space path correctly escaped to unit name $SCREENSHOTS_MOUNT_UNIT."
+fi
 
 # 2. Check user service status
 if ! systemctl --user is-active --quiet "$SERVICE_NAME"; then

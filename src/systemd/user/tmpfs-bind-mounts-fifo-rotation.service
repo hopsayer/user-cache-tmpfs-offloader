@@ -5,6 +5,7 @@ ConditionPathExists=/usr/bin/inotifywait
 
 [Service]
 Type=simple
+EnvironmentFile=%S/user-cache-tmpfs-offloader/paths.env
 ExecStart=%h/.local/bin/tmpfs-bind-mounts-fifo-rotation.sh
 Restart=on-failure
 RestartSec=3

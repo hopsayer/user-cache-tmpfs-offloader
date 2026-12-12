@@ -1,20 +1,22 @@
 # user-cache-tmpfs-offloader
 
-Cross-distro installer that offloads `~/.cache/thumbnails` and `~/Pictures/Screenshots` to RAM (`tmpfs`) via systemd `.mount` units and sets up a lightweight `inotifywait` user service for real-time FIFO size rotation.
+Cross-distro installer that offloads `~/.cache/thumbnails` and the XDG screenshots directory (auto-detected via `xdg-user-dir PICTURES`, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана`) to RAM (`tmpfs`) via systemd `.mount` units and sets up a lightweight `inotifywait` user service for real-time FIFO size rotation.
 
 ## Why Use This? (Security & Performance)
 
-* **Privacy & OpSec (Ephemeral Storage):** Thumbnails (`~/.cache/thumbnails`) are a silent leak sink for metadata and previews of every image, video, or document you have ever opened—even after the original files are deleted or unmounted from encrypted drives. Screenshots (`~/Pictures/Screenshots`) often contain temporary sensitive data (tokens, passwords, chats, seed-phrases). Storing both in RAM ensures zero disk footprint and automatic, trace-free wiping on reboot. Some might say this should be the default.
+* **Privacy & OpSec (Ephemeral Storage):** Thumbnails (`~/.cache/thumbnails`) are a silent leak sink for metadata and previews of every image, video, or document you have ever opened—even after the original files are deleted or unmounted from encrypted drives. The screenshots directory often contains temporary sensitive data (tokens, passwords, chats, seed-phrases). Storing both in RAM ensures zero disk footprint and automatic, trace-free wiping on reboot. Some might say this should be the default.
 * **Reduced SSD Wear & Faster I/O:** Offloads frequent small-file writes to volatile memory, extending SSD lifespan and speeding up file manager thumbnail rendering.
 * **OOM Protection via FIFO Rotation:** Unlike plain `tmpfs` mounts that fail with `No space left on device` when full, a lightweight `inotifywait` watcher evicts the oldest files in real time before hitting the memory cap.
 
 ## How It Works
 
-1. **Systemd RAM Mounts:** Deploys two system `.mount` units that bind `~/.cache/thumbnails` (capped at **512 MB**) and `~/Pictures/Screenshots` (capped at **256 MB**) to `tmpfs` at boot with strict user-only permissions (`0700`).
+The installer dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the resolved paths in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall, and test operations use the same XDG-derived paths even if the locale changes.
+
+1. **Systemd RAM Mounts:** Deploys two system `.mount` units that bind `~/.cache/thumbnails` (capped at **512 MB**) and the auto-detected XDG screenshots directory, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана` (capped at **256 MB**), to `tmpfs` at boot with strict user-only permissions (`0700`).
 2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait`. Whenever new files appear and directory usage crosses the soft threshold (**450 MB** for thumbnails, **220 MB** for screenshots), the oldest files are automatically pruned.
 
 > [!WARNING]
-All existing files in `~/.cache/thumbnails` and `~/Pictures/Screenshots` are wiped during installation, and any new files saved there will be **permanently lost upon reboot or shutdown**. Do not use this for screenshots you intend to keep long-term without moving them elsewhere. That said, it is good practice to sort and move important captures explicitly anyway - rather than letting them accumulate in a shapeless pile.
+All existing files in `~/.cache/thumbnails` and the screenshots directory are wiped during installation, and any new files saved there will be **permanently lost upon reboot or shutdown**. Do not use this for screenshots you intend to keep long-term without moving them elsewhere. That said, it is good practice to sort and move important captures explicitly anyway - rather than letting them accumulate in a shapeless pile.
 
 
 ## Structure
@@ -27,7 +29,7 @@ All existing files in `~/.cache/thumbnails` and `~/Pictures/Screenshots` are wip
 │   └── systemd/
 │       ├── system/
 │       │   ├── thumbnails.mount.template               # System tmpfs mount template (~/.cache/thumbnails)
-│       │   └── screenshots.mount.template              # System tmpfs mount template (~/Pictures/Screenshots)
+│       │   └── screenshots.mount.template              # System tmpfs mount template (auto-detected XDG screenshots directory)
 │       └── user/
 │           └── tmpfs-bind-mounts-fifo-rotation.service # User systemd service unit
 ├── install.sh                                          # Automated deployment for current user (USER / UID)

@@ -4,7 +4,7 @@ After=local-fs.target
 
 [Mount]
 What=tmpfs
-Where={{HOME}}/.cache/thumbnails
+Where={{THUMBNAILS_DIR}}
 Type=tmpfs
 Options=rw,noexec,nosuid,nodev,size=512M,uid={{UID}},gid={{GID}},mode=0700
 

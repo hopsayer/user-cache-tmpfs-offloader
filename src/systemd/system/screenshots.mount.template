@@ -4,7 +4,7 @@ After=local-fs.target
 
 [Mount]
 What=tmpfs
-Where={{HOME}}/Pictures/Screenshots
+Where={{SCREENSHOTS_DIR}}
 Type=tmpfs
 Options=rw,noexec,nosuid,nodev,size=256M,uid={{UID}},gid={{GID}},mode=0700
 

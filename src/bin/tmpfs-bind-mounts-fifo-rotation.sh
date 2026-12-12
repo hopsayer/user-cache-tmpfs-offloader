@@ -5,8 +5,21 @@ if ! command -v inotifywait >/dev/null 2>&1; then
     exit 1
 fi
 
-THUMB_DIR="$HOME/.cache/thumbnails"
-SCREEN_DIR="$HOME/Pictures/Screenshots"
+if [[ -z "${THUMBNAILS_DIR:-}" || -z "${SCREENSHOTS_DIR:-}" ]]; then
+    STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
+    STATE_FILE="$STATE_HOME/paths.env"
+
+    if [[ -f "$STATE_FILE" ]]; then
+        # shellcheck source=/dev/null
+        source "$STATE_FILE"
+    else
+        THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
+        SCREENSHOTS_DIR="$HOME/Pictures/Screenshots"
+    fi
+fi
+
+THUMB_DIR="${THUMBNAILS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails}"
+SCREEN_DIR="${SCREENSHOTS_DIR:-$HOME/Pictures/Screenshots}"
 
 # Thresholds in KB (leaving headroom before tmpfs limits: 450 MB and 220 MB)
 THUMB_MAX_KB=460800
