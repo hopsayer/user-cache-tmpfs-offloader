@@ -27,8 +27,14 @@ rm -f "$HOME/.local/bin/tmpfs-bind-mounts-fifo-rotation.sh"
 systemctl --user daemon-reload
 
 echo ">>> 2. Unmounting and removing system .mount units (requires sudo)..."
-sudo systemctl disable --now "$THUMBNAILS_MOUNT_UNIT" "$SCREENSHOTS_MOUNT_UNIT" 2>/dev/null || true
-sudo rm -f "/etc/systemd/system/$THUMBNAILS_MOUNT_UNIT" "/etc/systemd/system/$SCREENSHOTS_MOUNT_UNIT"
+sudo systemctl disable --now "$THUMBNAILS_MOUNT_UNIT" 2>/dev/null || true
+sudo rm -f "/etc/systemd/system/$THUMBNAILS_MOUNT_UNIT"
+
+if [[ -n "$SCREENSHOTS_MOUNT_UNIT" ]]; then
+    sudo systemctl disable --now "$SCREENSHOTS_MOUNT_UNIT" 2>/dev/null || true
+    sudo rm -f "/etc/systemd/system/$SCREENSHOTS_MOUNT_UNIT"
+fi
+
 sudo systemctl daemon-reload
 
 echo ">>> 3. Removing state file..."

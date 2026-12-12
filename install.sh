@@ -139,11 +139,4 @@ else
     echo ">>> Done! Thumbnails directory is mounted in tmpfs; screenshots were skipped."
 fi
 
-if [[ "${1:-}" == "--test" ]]; then
-    "$SCRIPT_DIR/test.sh"
-else
-    read -r -p "Run verification tests now? [y/N] " answer
-    if [[ "$answer" =~ ^[Yy]$ ]]; then
-        "$SCRIPT_DIR/test.sh"
-    fi
-fi
+echo "Установка завершена. Проверить: см. README.md → Verification"
