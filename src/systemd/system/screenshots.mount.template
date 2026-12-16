@@ -1,6 +1,5 @@
 [Unit]
 Description=Mount screenshots directory in tmpfs for {{USER}}
-After=local-fs.target
 
 [Mount]
 What=tmpfs
