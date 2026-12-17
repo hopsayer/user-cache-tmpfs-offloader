@@ -33,7 +33,9 @@ Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutd
 │       │   └── tmpfs.mount.template                     # System tmpfs mount template (one per target)
 │       └── user/
 │           └── tmpfs-bind-mounts-fifo-rotation.service # User systemd service unit
-├── install.sh                                          # Interactive deployment for current user (USER / UID)
+├── docs/
+│   └── non-interactive.md                              # --target / --keep-content reference
+├── install.sh                                          # Deployment for current user (USER / UID)
 ├── uninstall.sh                                        # Clean removal of systemd units, scripts, and mounts
 └── README.md
 ```
@@ -57,7 +59,7 @@ Anyway, both the installer and the resulting `.sh` / `.service` files contain ch
 
 ## Installation & Removal
 
-Clone the repository and run as a regular user in a terminal (the script will prompt for `sudo` only when creating system `.mount` units). The installer is interactive only; it refuses to run without a TTY.
+Clone the repository and run as a regular user in a terminal (the script will prompt for `sudo` only when creating system `.mount` units). Without options the installer is interactive and refuses to run without a TTY.
 
 ```bash
 git clone https://github.com/hopsayer/user-cache-tmpfs-offloader.git
@@ -92,7 +94,11 @@ Keep current contents of /home/user/Изображения/Снимки экра
 
 Pressing Enter accepts the defaults. If anything did not fit in RAM, the installer reports the leftover directory at the end and asks whether to delete it (default: keep).
 
-`uninstall.sh` and the FIFO rotation worker read the target list from `paths.env` (state files from older versions with `THUMBNAILS_*` / `SCREENSHOTS_*` keys are still understood).
+`uninstall.sh` and the FIFO rotation worker read the target list from `paths.env`.
+
+### Non-interactive use
+
+Passing `--target` disables every prompt, which is handy for scripted installs and for driving the installer from an agent. See [`docs/non-interactive.md`](docs/non-interactive.md) for the options and examples; `./install.sh --help` prints the same summary.
 
 To completely revert changes and return directories back to regular disk storage:
 

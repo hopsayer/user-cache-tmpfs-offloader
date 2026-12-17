@@ -5,7 +5,7 @@ STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
 STATE_FILE="$STATE_HOME/paths.env"
 
 # When run outside systemd, inherit the target list from the state file.
-if [[ ! -v TARGET_COUNT && ! -v THUMBNAILS_DIR ]]; then
+if [[ ! -v TARGET_COUNT ]]; then
     if [[ -f "$STATE_FILE" ]]; then
         # shellcheck source=/dev/null
         source "$STATE_FILE"
@@ -28,26 +28,15 @@ size_to_kb() {
 DIRS=()
 MAX_KBS=()
 
-add_target() {
-    local dir="$1"
-    local size="$2"
-    [[ -n "$dir" ]] || return 0
+for (( n = 1; n <= ${TARGET_COUNT:-0}; n++ )); do
+    path_var="TARGET_${n}_PATH"
+    size_var="TARGET_${n}_SIZE"
+    dir="${!path_var:-}"
+    [[ -n "$dir" ]] || continue
     DIRS+=( "$dir" )
     # Rotate at 88% of the tmpfs cap, leaving headroom before it fills up.
-    MAX_KBS+=( "$(( $(size_to_kb "$size") * 88 / 100 ))" )
-}
-
-if [[ -n "${TARGET_COUNT:-}" ]]; then
-    for (( n = 1; n <= TARGET_COUNT; n++ )); do
-        path_var="TARGET_${n}_PATH"
-        size_var="TARGET_${n}_SIZE"
-        add_target "${!path_var:-}" "${!size_var:-512M}"
-    done
-else
-    # Legacy state files: thumbnails/screenshots only.
-    add_target "${THUMBNAILS_DIR:-}" "${THUMBNAILS_SIZE:-512M}"
-    add_target "${SCREENSHOTS_DIR:-}" "${SCREENSHOTS_SIZE:-256M}"
-fi
+    MAX_KBS+=( "$(( $(size_to_kb "${!size_var:-512M}") * 88 / 100 ))" )
+done
 
 if [[ ${#DIRS[@]} -eq 0 ]]; then
     echo "No targets configured in $STATE_FILE, nothing to rotate."

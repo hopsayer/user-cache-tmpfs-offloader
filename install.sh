@@ -88,6 +88,70 @@ ask_size() {
 }
 
 # ---------------------------------------------------------------------------
+# Arguments (non-interactive mode)
+# ---------------------------------------------------------------------------
+
+TARGET_SPECS=()
+KEEP_CONTENT_ARG=""
+
+usage() {
+    cat <<'EOF'
+Usage: install.sh [OPTIONS]
+
+Without options the installer runs interactively: it shows a menu of
+candidate targets and asks for a RAM cap and what to do with the contents
+of each one.
+
+Non-interactive options (passing --target disables every prompt):
+  --target PATH[:SIZE]   Mount PATH in tmpfs. SIZE defaults to 512M for
+                         cache-like names, 256M otherwise. Repeatable.
+  --keep-content         Keep current contents: whatever fits is restored
+                         into tmpfs, the rest stays in <path>-backup.
+  --wipe-content         Wipe current contents without asking (default).
+  -h, --help             Show this help.
+
+Details: docs/non-interactive.md
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --target)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --target requires a path argument." >&2
+                exit 1
+            fi
+            TARGET_SPECS+=( "$2" )
+            shift 2
+            ;;
+        --target=*)
+            TARGET_SPECS+=( "${1#--target=}" )
+            shift
+            ;;
+        --keep-content)
+            KEEP_CONTENT_ARG=1
+            shift
+            ;;
+        --wipe-content)
+            KEEP_CONTENT_ARG=0
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+NONINTERACTIVE=0
+[[ ${#TARGET_SPECS[@]} -gt 0 ]] && NONINTERACTIVE=1
+
+# ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
 
@@ -96,8 +160,9 @@ if [ "$EUID" -eq 0 ]; then
     exit 1
 fi
 
-if [[ ! -t 0 ]]; then
-    echo "Error: this installer is interactive; run it in a terminal." >&2
+if [[ ! -t 0 && "$NONINTERACTIVE" != "1" ]]; then
+    echo "Error: no terminal available and no --target given." >&2
+    echo "Run it in a terminal, or use the non-interactive options (see --help)." >&2
     exit 1
 fi
 
@@ -179,93 +244,152 @@ render_menu() {
     echo "Numbers toggle entries, 'c' adds a path, Enter accepts."
 }
 
-add_custom_target() {
-    local path=""
-    local base=""
+is_cache_like() {
+    local base
+    base="$(basename -- "$1")"
+    [[ "${base,,}" =~ (thumbnails|cache) ]]
+}
 
-    read -r -p "Path: " path || path=""
-    path="${path/#\~/$HOME}"
-    path="${path//[[:space:]]/}"
-    if [[ -z "$path" ]]; then
-        return 0
-    fi
-    if [[ "$path" != /* ]]; then
-        path="$PWD/$path"
-    fi
+# Adds a custom path to the candidate list (already validated by caller).
+add_custom_candidate() {
+    local path="$1"
+    local size="${2:-}"
+
     path="$(realpath -m -- "$path" 2>/dev/null || printf '%s' "$path")"
-    if [[ -e "$path" && ! -d "$path" ]]; then
-        echo "Not a directory: $path" >&2
-        return 0
-    fi
     if [[ "$path" == "/" || "$path" == "$HOME" ]]; then
         echo "Refusing to use $path as a target." >&2
-        return 0
+        return 1
     fi
-    base="$(basename -- "$path")"
-    if [[ "${base,,}" =~ (thumbnails|cache) ]]; then
-        add_candidate "$path" 1 1 512M
+    if [[ -e "$path" && ! -d "$path" ]]; then
+        echo "Not a directory: $path" >&2
+        return 1
+    fi
+    if is_cache_like "$path"; then
+        add_candidate "$path" 1 1 "${size:-512M}"
     else
-        add_candidate "$path" 1 0 256M
+        add_candidate "$path" 1 0 "${size:-256M}"
     fi
 }
 
-while true; do
-    render_menu
-    read -r -p "Selection: " selection || selection=""
-    selection="${selection//,/ }"
-    [[ -z "${selection//[[:space:]]/}" ]] && break
-    for token in $selection; do
-        if [[ "$token" == "c" || "$token" == "C" ]]; then
-            add_custom_target
-        elif [[ "$token" =~ ^[0-9]+$ ]] && (( token >= 1 && token <= ${#CAND_PATHS[@]} )); then
-            if [[ "${CAND_SELECTED[$((token-1))]}" == "1" ]]; then
-                CAND_SELECTED[$((token-1))]=0
-            else
-                CAND_SELECTED[$((token-1))]=1
+if [[ "$NONINTERACTIVE" == "1" ]]; then
+    TARGET_PATHS=()
+    TARGET_CACHE=()
+    TARGET_SIZES=()
+    TARGET_KEEP=()
+
+    for spec in "${TARGET_SPECS[@]}"; do
+        spec_path="$spec"
+        spec_size=""
+        if [[ "$spec" == *:* ]]; then
+            suffix="${spec##*:}"
+            if candidate_size="$(normalize_size "$suffix" 2>/dev/null)"; then
+                spec_size="$candidate_size"
+                spec_path="${spec%:*}"
             fi
-        else
-            echo "Unknown choice: $token" >&2
         fi
+        spec_path="${spec_path/#\~/$HOME}"
+        if [[ -z "$spec_path" ]]; then
+            echo "Error: empty target path in '$spec'." >&2
+            exit 1
+        fi
+        if [[ "$spec_path" != /* ]]; then
+            spec_path="$PWD/$spec_path"
+        fi
+        spec_path="$(realpath -m -- "$spec_path" 2>/dev/null || printf '%s' "$spec_path")"
+        if [[ "$spec_path" == "/" || "$spec_path" == "$HOME" ]]; then
+            echo "Refusing to use $spec_path as a target." >&2
+            exit 1
+        fi
+        if [[ -e "$spec_path" && ! -d "$spec_path" ]]; then
+            echo "Error: not a directory: $spec_path" >&2
+            exit 1
+        fi
+        for existing in "${TARGET_PATHS[@]}"; do
+            if [[ "$existing" == "$spec_path" ]]; then
+                echo "Error: duplicate target: $spec_path" >&2
+                exit 1
+            fi
+        done
+        if is_cache_like "$spec_path"; then
+            TARGET_CACHE+=( 1 )
+            TARGET_SIZES+=( "${spec_size:-512M}" )
+        else
+            TARGET_CACHE+=( 0 )
+            TARGET_SIZES+=( "${spec_size:-256M}" )
+        fi
+        TARGET_PATHS+=( "$spec_path" )
     done
-done
 
-TARGET_PATHS=()
-TARGET_CACHE=()
-TARGET_DEFAULT_SIZES=()
-for i in "${!CAND_PATHS[@]}"; do
-    [[ "${CAND_SELECTED[$i]}" == "1" ]] || continue
-    TARGET_PATHS+=( "${CAND_PATHS[$i]}" )
-    TARGET_CACHE+=( "${CAND_CACHE[$i]}" )
-    TARGET_DEFAULT_SIZES+=( "${CAND_DEFAULT_SIZE[$i]}" )
-done
-
-if [[ ${#TARGET_PATHS[@]} -eq 0 ]]; then
-    echo "Nothing selected, exiting."
-    exit 0
-fi
-
-# ---------------------------------------------------------------------------
-# Per-target questions: RAM cap and what to do with current contents
-# ---------------------------------------------------------------------------
-
-TARGET_SIZES=()
-TARGET_KEEP=()
-for i in "${!TARGET_PATHS[@]}"; do
-    TARGET_SIZES+=( "$(ask_size "RAM cap for ${TARGET_PATHS[$i]}" "${TARGET_DEFAULT_SIZES[$i]}")" )
-done
-
-for i in "${!TARGET_PATHS[@]}"; do
-    if [[ "${TARGET_CACHE[$i]}" == "1" ]]; then
-        TARGET_KEEP+=( 0 )
-        echo "Existing contents of ${TARGET_PATHS[$i]} will be removed (cache, regenerated automatically)."
-    else
-        if ask_yes_no "Keep current contents of ${TARGET_PATHS[$i]}? (whatever does not fit in RAM stays in ${TARGET_PATHS[$i]}-backup)" "y"; then
+    for i in "${!TARGET_PATHS[@]}"; do
+        if [[ "$KEEP_CONTENT_ARG" == "1" ]]; then
             TARGET_KEEP+=( 1 )
+            echo "Keeping current contents of ${TARGET_PATHS[$i]}."
         else
             TARGET_KEEP+=( 0 )
+            echo "Existing contents of ${TARGET_PATHS[$i]} will be removed."
         fi
+    done
+else
+    while true; do
+        render_menu
+        read -r -p "Selection: " selection || selection=""
+        selection="${selection//,/ }"
+        [[ -z "${selection//[[:space:]]/}" ]] && break
+        for token in $selection; do
+            if [[ "$token" == "c" || "$token" == "C" ]]; then
+                read -r -p "Path: " custom_path || custom_path=""
+                custom_path="${custom_path/#\~/$HOME}"
+                custom_path="${custom_path//[[:space:]]/}"
+                if [[ -n "$custom_path" ]]; then
+                    [[ "$custom_path" != /* ]] && custom_path="$PWD/$custom_path"
+                    add_custom_candidate "$custom_path" || true
+                fi
+            elif [[ "$token" =~ ^[0-9]+$ ]] && (( token >= 1 && token <= ${#CAND_PATHS[@]} )); then
+                if [[ "${CAND_SELECTED[$((token-1))]}" == "1" ]]; then
+                    CAND_SELECTED[$((token-1))]=0
+                else
+                    CAND_SELECTED[$((token-1))]=1
+                fi
+            else
+                echo "Unknown choice: $token" >&2
+            fi
+        done
+    done
+
+    TARGET_PATHS=()
+    TARGET_CACHE=()
+    TARGET_DEFAULT_SIZES=()
+    for i in "${!CAND_PATHS[@]}"; do
+        [[ "${CAND_SELECTED[$i]}" == "1" ]] || continue
+        TARGET_PATHS+=( "${CAND_PATHS[$i]}" )
+        TARGET_CACHE+=( "${CAND_CACHE[$i]}" )
+        TARGET_DEFAULT_SIZES+=( "${CAND_DEFAULT_SIZE[$i]}" )
+    done
+
+    if [[ ${#TARGET_PATHS[@]} -eq 0 ]]; then
+        echo "Nothing selected, exiting."
+        exit 0
     fi
-done
+
+    TARGET_SIZES=()
+    TARGET_KEEP=()
+    for i in "${!TARGET_PATHS[@]}"; do
+        TARGET_SIZES+=( "$(ask_size "RAM cap for ${TARGET_PATHS[$i]}" "${TARGET_DEFAULT_SIZES[$i]}")" )
+    done
+
+    for i in "${!TARGET_PATHS[@]}"; do
+        if [[ "${TARGET_CACHE[$i]}" == "1" ]]; then
+            TARGET_KEEP+=( 0 )
+            echo "Existing contents of ${TARGET_PATHS[$i]} will be removed (cache, regenerated automatically)."
+        else
+            if ask_yes_no "Keep current contents of ${TARGET_PATHS[$i]}? (whatever does not fit in RAM stays in ${TARGET_PATHS[$i]}-backup)" "y"; then
+                TARGET_KEEP+=( 1 )
+            else
+                TARGET_KEEP+=( 0 )
+            fi
+        fi
+    done
+fi
 
 # Derived values.
 TARGET_UNITS=()
