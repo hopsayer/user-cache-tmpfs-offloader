@@ -10,13 +10,14 @@ Cross-distro installer that offloads `~/.cache/thumbnails` and the XDG screensho
 
 ## How It Works
 
-The installer dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the resolved paths plus the `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` switches in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same XDG-derived paths and target selection even if the locale changes.
+The installer dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the resolved paths, the `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` switches and the chosen RAM caps (`THUMBNAILS_SIZE` / `SCREENSHOTS_SIZE`) in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same XDG-derived paths, target selection and sizes even if the locale changes.
 
-1. **Systemd RAM Mounts:** Deploys up to two system `.mount` units that bind `~/.cache/thumbnails` (capped at **512 MB**) and the chosen screenshots directory, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана` (capped at **256 MB**), to `tmpfs` at boot with strict user-only permissions (`0700`). Only the selected targets get a unit, a directory cleanup and a mount; disabled targets are left completely untouched.
-2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on the enabled targets only. Whenever new files appear and directory usage crosses the soft threshold (**450 MB** for thumbnails, **220 MB** for screenshots), the oldest files are automatically pruned.
+1. **Systemd RAM Mounts:** Deploys up to two system `.mount` units that bind `~/.cache/thumbnails` (default cap **512 MB**) and the chosen screenshots directory, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана` (default cap **256 MB**), to `tmpfs` at boot with strict user-only permissions (`0700`). Caps are asked interactively and can be set with `--size-thumbnails` / `--size-screenshots`. Only the selected targets get a unit, a directory cleanup and a mount; disabled targets are left completely untouched.
+2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on the enabled targets only. Whenever new files appear and directory usage crosses the soft threshold (88% of the configured cap, i.e. ~450 MB for the 512 MB default), the oldest files are automatically pruned.
+3. **Existing contents:** Thumbnails are a regenerable cache and are wiped silently. For screenshots the installer asks whether to keep the current contents; if kept, the directory is renamed to `<dir>-backup` (an instant rename on the same filesystem), mounted, and then the newest files are moved back until 88% of the cap is used. Whatever does not fit stays in `<dir>-backup`, and the installer then asks whether to delete that leftover copy. If everything fits, the backup directory is removed automatically. When the installation fails midway, staged directories and the units created so far are rolled back.
 
 > [!WARNING]
-All existing files in the enabled target directories are wiped during installation, and any new files saved there will be **permanently lost upon reboot or shutdown**. Do not use this for screenshots you intend to keep long-term without moving them elsewhere. That said, it is good practice to sort and move important captures explicitly anyway - rather than letting them accumulate in a shapeless pile.
+Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutdown** — including the contents restored from `<dir>-backup`. Keeping the contents only rescues them from the initial wipe; move anything important out of tmpfs manually. On a failed installation the staged contents and units are rolled back automatically. To undo a completed installation, run `./uninstall.sh`.
 
 
 ## Structure
@@ -89,6 +90,16 @@ Enter a number to pick one of the listed directories, a full path to use somethi
 
 If both targets end up disabled, the installer prints `Nothing selected, exiting.` and changes nothing (no `sudo`, no cleanup, no `paths.env`).
 
+Then, for every enabled target, it asks for the RAM cap (a bare number means MiB) and, for screenshots only, whether to keep the current contents:
+
+```text
+RAM cap for thumbnails tmpfs [512M]:
+RAM cap for screenshots tmpfs [256M]:
+Keep current contents of /home/user/Pictures/Screenshots? (whatever does not fit in RAM stays in /home/user/Pictures/Screenshots-backup) [Y/n]:
+```
+
+Pressing Enter accepts the defaults. Thumbnails are a regenerable cache and are always wiped without asking (the installer just prints a note). If anything from the screenshots directory did not fit in RAM, the installer reports the leftover directory at the end and asks whether to delete it (default: keep).
+
 ### Flags
 
 Useful for scripted or non-interactive installs. When flags conflict, the **last one wins**.
@@ -99,6 +110,11 @@ Useful for scripted or non-interactive installs. When flags conflict, the **last
 | `--only-screenshots`, `--no-thumbnails` | Enable screenshots, disable thumbnails. |
 | `--all` | Enable both targets (default when run non-interactively without flags). |
 | `--screenshots-dir PATH` | Use `PATH` as the screenshots directory instead of asking. |
+| `--size-thumbnails SIZE`, `--size-screenshots SIZE` | RAM cap for the tmpfs mount, e.g. `512M`, `1G`, `1024K`. A bare number means MiB. Defaults: `512M` / `256M`. |
+| `--keep-content` | Keep the current contents of the enabled directories (see step 3 above) instead of asking. |
+| `--wipe-content` | Wipe the current contents of the enabled directories without asking. |
+
+Without flags and outside a terminal (no TTY), existing contents are wiped and the default caps are used.
 
 Examples:
 
@@ -106,6 +122,7 @@ Examples:
 ./install.sh --only-thumbnails
 ./install.sh --all --screenshots-dir "$HOME/Pictures/Screenshots"
 ./install.sh --only-screenshots --screenshots-dir "$HOME/Screenshots"
+./install.sh --all --size-thumbnails 1G --size-screenshots 512M --keep-content
 ```
 
 `uninstall.sh` and the FIFO rotation worker read `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` from `paths.env` and only handle the enabled targets (state files from older versions without these keys are treated as "both enabled").
@@ -160,10 +177,10 @@ systemctl --user status tmpfs-bind-mounts-fifo-rotation.service
 > [!WARNING]
 > The commands below intentionally write hundreds of megabytes into tmpfs and will trigger FIFO rotation. Do not run them while low on RAM.
 
-The FIFO worker uses soft thresholds from `tmpfs-bind-mounts-fifo-rotation.sh`:
+The FIFO worker derives its soft threshold from the configured cap (~88%):
 
-- thumbnails: 460800 KiB (450 MiB)
-- screenshots: 225280 KiB (220 MiB)
+- thumbnails: 88% of `THUMBNAILS_SIZE` (e.g. 461373 KiB for the `512M` default)
+- screenshots: 88% of `SCREENSHOTS_SIZE` (e.g. 230686 KiB for the `256M` default)
 
 Thumbnails:
 

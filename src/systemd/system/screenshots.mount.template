@@ -5,7 +5,7 @@ Description=Mount screenshots directory in tmpfs for {{USER}}
 What=tmpfs
 Where={{SCREENSHOTS_DIR}}
 Type=tmpfs
-Options=rw,noexec,nosuid,nodev,size=256M,uid={{UID}},gid={{GID}},mode=0700
+Options=rw,noexec,nosuid,nodev,size={{SCREENSHOTS_SIZE}},uid={{UID}},gid={{GID}},mode=0700
 
 [Install]
 WantedBy=local-fs.target

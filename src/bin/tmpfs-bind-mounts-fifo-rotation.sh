@@ -44,9 +44,26 @@ SCREEN_DIR=""
 [[ "$ENABLE_THUMBNAILS" == "1" ]] && THUMB_DIR="$THUMBNAILS_DIR"
 [[ "$ENABLE_SCREENSHOTS" == "1" ]] && SCREEN_DIR="$SCREENSHOTS_DIR"
 
-# Thresholds in KB (leaving headroom before tmpfs limits: 450 MB and 220 MB)
-THUMB_MAX_KB=460800
-SCREEN_MAX_KB=225280
+# Sizes are stored by install.sh; defaults cover legacy state files.
+THUMBNAILS_SIZE="${THUMBNAILS_SIZE:-512M}"
+SCREENSHOTS_SIZE="${SCREENSHOTS_SIZE:-256M}"
+
+size_to_kb() {
+    local s="$1"
+    local n="${s%?}"
+    local u="${s: -1}"
+    case "$u" in
+        K) printf '%s' "$n" ;;
+        M) printf '%s' "$(( n * 1024 ))" ;;
+        G) printf '%s' "$(( n * 1024 * 1024 ))" ;;
+        T) printf '%s' "$(( n * 1024 * 1024 * 1024 ))" ;;
+        *) printf '%s' "$(( s * 1024 ))" ;;
+    esac
+}
+
+# Rotate at 88% of the tmpfs cap, leaving headroom before the mount fills up.
+THUMB_MAX_KB=$(( $(size_to_kb "$THUMBNAILS_SIZE") * 88 / 100 ))
+SCREEN_MAX_KB=$(( $(size_to_kb "$SCREENSHOTS_SIZE") * 88 / 100 ))
 
 rotate_dir() {
     local dir="$1"
