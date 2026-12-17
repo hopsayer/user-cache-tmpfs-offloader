@@ -620,4 +620,4 @@ fi
 echo
 echo "Note: anything stored in tmpfs is lost on reboot or shutdown."
 echo "To revert everything (unmount, restore disk storage): ./uninstall.sh"
-echo "Установка завершена. Проверить: см. README.md → Verification"
+echo "Installation complete. See README.md -> Verification for manual checks."
