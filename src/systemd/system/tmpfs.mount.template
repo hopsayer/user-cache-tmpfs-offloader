@@ -1,0 +1,11 @@
+[Unit]
+Description=Mount {{TARGET_PATH}} in tmpfs for {{USER}}
+
+[Mount]
+What=tmpfs
+Where={{TARGET_PATH}}
+Type=tmpfs
+Options=rw,noexec,nosuid,nodev,size={{TARGET_SIZE}},uid={{UID}},gid={{GID}},mode=0700
+
+[Install]
+WantedBy=local-fs.target

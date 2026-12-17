@@ -1,5 +1,5 @@
-- [ ] Externalize directory paths and size limits into a user config file (e.g., ~/.config/user-cache-tmpfs-offloader.conf) instead of hardcoding them in the scripts and mount templates
-- [ ] Support adding arbitrary user directories (e.g., browser caches, temp build dirs) dynamically during installation or via config
+- [ ] Externalize directory paths (partially done: targets and size caps are stored in the state file) and size limits into a user config file (e.g., ~/.config/user-cache-tmpfs-offloader.conf) instead of hardcoding them in the scripts and mount templates
+- [x] Support adding arbitrary user directories dynamically during installation
 - [ ] Add optional log output or desktop notification when FIFO rotation triggers
 - [ ] Package for native distribution repositories (Arch Linux AUR `PKGBUILD` using `user-tmpfiles.d` / `.pkg.tar.zst`, Debian/Ubuntu `.deb`)
 - [ ] Optional rootless mode (`./install.sh --no-root` or `--user-only`):

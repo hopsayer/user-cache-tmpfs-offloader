@@ -9,23 +9,27 @@ fi
 STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
 STATE_FILE="$STATE_HOME/paths.env"
 
+UNITS=()
+
 if [[ -f "$STATE_FILE" ]]; then
     # shellcheck source=/dev/null
     source "$STATE_FILE"
 else
     echo "Warning: state file not found, using fallback paths." >&2
-    THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
-    SCREENSHOTS_DIR=""
-    THUMBNAILS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$THUMBNAILS_DIR")"
-    SCREENSHOTS_MOUNT_UNIT=""
 fi
 
-# Older state files have no ENABLE_* keys: treat a path/unit as enabled then.
-if [[ -z "${ENABLE_THUMBNAILS:-}" ]]; then
-    if [[ -n "${THUMBNAILS_MOUNT_UNIT:-}" ]]; then ENABLE_THUMBNAILS=1; else ENABLE_THUMBNAILS=0; fi
-fi
-if [[ -z "${ENABLE_SCREENSHOTS:-}" ]]; then
-    if [[ -n "${SCREENSHOTS_MOUNT_UNIT:-}" ]]; then ENABLE_SCREENSHOTS=1; else ENABLE_SCREENSHOTS=0; fi
+if [[ -n "${TARGET_COUNT:-}" ]]; then
+    for (( n = 1; n <= TARGET_COUNT; n++ )); do
+        unit_var="TARGET_${n}_UNIT"
+        [[ -n "${!unit_var:-}" ]] && UNITS+=( "${!unit_var}" )
+    done
+elif [[ -n "${THUMBNAILS_MOUNT_UNIT:-}" || -n "${SCREENSHOTS_MOUNT_UNIT:-}" ]]; then
+    # Legacy state file (thumbnails/screenshots only).
+    [[ -n "${THUMBNAILS_MOUNT_UNIT:-}" ]] && UNITS+=( "$THUMBNAILS_MOUNT_UNIT" )
+    [[ -n "${SCREENSHOTS_MOUNT_UNIT:-}" ]] && UNITS+=( "$SCREENSHOTS_MOUNT_UNIT" )
+else
+    THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
+    UNITS+=( "$(systemd-escape -p --suffix=mount "$THUMBNAILS_DIR")" )
 fi
 
 echo ">>> 1. Stopping and removing user FIFO service..."
@@ -35,24 +39,14 @@ rm -f "$HOME/.local/bin/tmpfs-bind-mounts-fifo-rotation.sh"
 systemctl --user daemon-reload
 
 echo ">>> 2. Unmounting and removing system .mount units (requires sudo)..."
-if [[ "$ENABLE_THUMBNAILS" == "1" && -n "${THUMBNAILS_MOUNT_UNIT:-}" ]]; then
-    sudo systemctl disable --now "$THUMBNAILS_MOUNT_UNIT" 2>/dev/null || true
-    sudo rm -f "/etc/systemd/system/$THUMBNAILS_MOUNT_UNIT"
-else
-    echo "Thumbnails mount unit skipped (not enabled)."
-fi
-
-if [[ "$ENABLE_SCREENSHOTS" == "1" && -n "${SCREENSHOTS_MOUNT_UNIT:-}" ]]; then
-    sudo systemctl disable --now "$SCREENSHOTS_MOUNT_UNIT" 2>/dev/null || true
-    sudo rm -f "/etc/systemd/system/$SCREENSHOTS_MOUNT_UNIT"
-else
-    echo "Screenshots mount unit skipped (not enabled)."
-fi
-
+for unit in "${UNITS[@]}"; do
+    sudo systemctl disable --now "$unit" 2>/dev/null || true
+    sudo rm -f "/etc/systemd/system/$unit"
+done
 sudo systemctl daemon-reload
 
 echo ">>> 3. Removing state file..."
-rm -f "$STATE_FILE"
+rm -f "$STATE_FILE" "$STATE_HOME/install.log"
 rmdir --ignore-fail-on-non-empty "$STATE_HOME"
 
 echo ">>> Uninstalled cleanly. Directories are back on regular disk storage."

@@ -1,6 +1,6 @@
 # user-cache-tmpfs-offloader
 
-Cross-distro installer that offloads `~/.cache/thumbnails` and the XDG screenshots directory (auto-detected via `xdg-user-dir PICTURES`, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана`) to RAM (`tmpfs`) via systemd `.mount` units and sets up a lightweight `inotifywait` user service for real-time FIFO size rotation.
+Cross-distro installer that offloads any directory you choose to RAM (`tmpfs`) via systemd `.mount` units and sets up a lightweight `inotifywait` user service for real-time FIFO size rotation. By default it proposes a small set of sensible targets, such as `~/.cache/thumbnails` and screenshot folders found inside your XDG Pictures directory (`xdg-user-dir PICTURES`, so localized names like `~/Изображения/Снимки экрана` work too), but you can pick any other directory as well.
 
 ## Why Use This? (Security & Performance)
 
@@ -10,11 +10,12 @@ Cross-distro installer that offloads `~/.cache/thumbnails` and the XDG screensho
 
 ## How It Works
 
-The installer dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the resolved paths, the `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` switches and the chosen RAM caps (`THUMBNAILS_SIZE` / `SCREENSHOTS_SIZE`) in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same XDG-derived paths, target selection and sizes even if the locale changes.
+The installer is interactive. It dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the chosen paths, their RAM caps and the unit names in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same target list even if the locale changes. A full log of the run is kept in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/install.log` (overwritten on every install).
 
-1. **Systemd RAM Mounts:** Deploys up to two system `.mount` units that bind `~/.cache/thumbnails` (default cap **512 MB**) and the chosen screenshots directory, e.g. `~/Pictures/Screenshots` or localized variants such as `~/Изображения/Снимки экрана` (default cap **256 MB**), to `tmpfs` at boot with strict user-only permissions (`0700`). Caps are asked interactively and can be set with `--size-thumbnails` / `--size-screenshots`. Only the selected targets get a unit, a directory cleanup and a mount; disabled targets are left completely untouched.
-2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on the enabled targets only. Whenever new files appear and directory usage crosses the soft threshold (88% of the configured cap, i.e. ~450 MB for the 512 MB default), the oldest files are automatically pruned.
-3. **Existing contents:** Thumbnails are a regenerable cache and are wiped silently. For screenshots the installer asks whether to keep the current contents; if kept, the directory is renamed to `<dir>-backup` (an instant rename on the same filesystem), mounted, and then the newest files are moved back until 88% of the cap is used. Whatever does not fit stays in `<dir>-backup`, and the installer then asks whether to delete that leftover copy. If everything fits, the backup directory is removed automatically. When the installation fails midway, staged directories and the units created so far are rolled back.
+1. **Systemd RAM Mounts:** Deploys one system `.mount` unit per chosen directory, mounting it as `tmpfs` at boot with strict user-only permissions (`0700`). Each target gets its own size cap (defaults: **512 MB** for directories recognised as a cache, **256 MB** otherwise).
+2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on every chosen target. Whenever new files appear and a directory's usage crosses its soft threshold (88% of the configured cap, i.e. ~450 MB for the 512 MB default), the oldest files are automatically pruned.
+3. **Existing contents:** Directories that look like a cache (e.g. `~/.cache/thumbnails`) are a regenerable cache and are wiped without asking. For every other target the installer asks whether to keep the current contents; if kept, the directory is renamed to `<dir>-backup` (an instant rename on the same filesystem), mounted, and then the newest files are moved back until 88% of the cap is used. Whatever does not fit stays in `<dir>-backup`, and the installer then asks whether to delete that leftover copy. If everything fits, the backup directory is removed automatically. Because files are renamed rather than copied, their mtimes survive, so the FIFO ordering stays as it was.
+4. **Failure handling:** When the installation fails midway, staged directories and the units created so far are rolled back; the failing step, command and exit code are recorded in the log.
 
 > [!WARNING]
 Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutdown** — including the contents restored from `<dir>-backup`. Keeping the contents only rescues them from the initial wipe; move anything important out of tmpfs manually. On a failed installation the staged contents and units are rolled back automatically. To undo a completed installation, run `./uninstall.sh`.
@@ -29,11 +30,10 @@ Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutd
 │   │   └── tmpfs-bind-mounts-fifo-rotation.sh          # Real-time FIFO rotation watcher
 │   └── systemd/
 │       ├── system/
-│       │   ├── thumbnails.mount.template               # System tmpfs mount template (~/.cache/thumbnails)
-│       │   └── screenshots.mount.template              # System tmpfs mount template (chosen screenshots directory)
+│       │   └── tmpfs.mount.template                     # System tmpfs mount template (one per target)
 │       └── user/
 │           └── tmpfs-bind-mounts-fifo-rotation.service # User systemd service unit
-├── install.sh                                          # Automated deployment for current user (USER / UID)
+├── install.sh                                          # Interactive deployment for current user (USER / UID)
 ├── uninstall.sh                                        # Clean removal of systemd units, scripts, and mounts
 └── README.md
 ```
@@ -57,7 +57,7 @@ Anyway, both the installer and the resulting `.sh` / `.service` files contain ch
 
 ## Installation & Removal
 
-Clone the repository and run as a regular user (the script will prompt for `sudo` only when creating system `.mount` units):
+Clone the repository and run as a regular user in a terminal (the script will prompt for `sudo` only when creating system `.mount` units). The installer is interactive only; it refuses to run without a TTY.
 
 ```bash
 git clone https://github.com/hopsayer/user-cache-tmpfs-offloader.git
@@ -67,65 +67,32 @@ cd user-cache-tmpfs-offloader
 
 ### Choosing directories
 
-Run without flags and the installer asks interactively (plain Bash prompts, no `whiptail` or other extra dependencies):
+First the installer proposes candidates and shows them as a toggleable list (plain Bash prompts, no `whiptail` or other extra dependencies):
 
 ```text
-Enable thumbnails tmpfs offload (/home/user/.cache/thumbnails)? [Y/n]:
-Enable screenshots tmpfs offload? [Y/n]:
+Targets:
+   1) [x] /home/user/.cache/thumbnails
+   2) [ ] /home/user/Pictures/Wallpapers
+   3) [x] /home/user/Изображения/Снимки экрана
+  c) add a custom path
+Numbers toggle entries, 'c' adds a path, Enter accepts.
+Selection:
 ```
 
-Pressing Enter accepts the default (yes). Pressing Enter on both prompts keeps the behaviour of earlier versions: both directories are enabled.
+`~/.cache/thumbnails` and any Pictures subdirectory whose name looks like a screenshots folder (`screen`, `сним`, `скрин`, `snim`) are preselected; other Pictures subdirectories are listed but off. Enter numbers separated by spaces to toggle entries, `c` to add any path of your own (it is created if missing), or press Enter to accept. If nothing is selected, the installer prints `Nothing selected, exiting.` and changes nothing.
 
-If screenshots are enabled and `--screenshots-dir` was not passed, the installer lists the subdirectories of your XDG Pictures directory and asks once:
+Then, for every selected target, it asks for the RAM cap (a bare number means MiB) and — unless the directory was recognised as a cache — whether to keep the current contents:
 
 ```text
-Pictures dir: /home/user/Изображения
-Subdirectories found:
-  1) /home/user/Изображения/Снимки экрана
-  2) /home/user/Изображения/Screenshots
-Enter number, full path, or leave empty to skip:
+RAM cap for /home/user/.cache/thumbnails [512M]:
+RAM cap for /home/user/Изображения/Снимки экрана [256M]:
+Existing contents of /home/user/.cache/thumbnails will be removed (cache, regenerated automatically).
+Keep current contents of /home/user/Изображения/Снимки экрана? (whatever does not fit in RAM stays in /home/user/Изображения/Снимки экрана-backup) [Y/n]:
 ```
 
-Enter a number to pick one of the listed directories, a full path to use something else, or nothing to skip screenshots. Localized directory names are never guessed: if nothing is entered non-interactively and no path was given, the screenshots target is skipped with a warning.
+Pressing Enter accepts the defaults. If anything did not fit in RAM, the installer reports the leftover directory at the end and asks whether to delete it (default: keep).
 
-If both targets end up disabled, the installer prints `Nothing selected, exiting.` and changes nothing (no `sudo`, no cleanup, no `paths.env`).
-
-Then, for every enabled target, it asks for the RAM cap (a bare number means MiB) and, for screenshots only, whether to keep the current contents:
-
-```text
-RAM cap for thumbnails tmpfs [512M]:
-RAM cap for screenshots tmpfs [256M]:
-Keep current contents of /home/user/Pictures/Screenshots? (whatever does not fit in RAM stays in /home/user/Pictures/Screenshots-backup) [Y/n]:
-```
-
-Pressing Enter accepts the defaults. Thumbnails are a regenerable cache and are always wiped without asking (the installer just prints a note). If anything from the screenshots directory did not fit in RAM, the installer reports the leftover directory at the end and asks whether to delete it (default: keep).
-
-### Flags
-
-Useful for scripted or non-interactive installs. When flags conflict, the **last one wins**.
-
-| Flag | Effect |
-| --- | --- |
-| `--only-thumbnails`, `--no-screenshots` | Enable thumbnails, disable screenshots. `SCREENSHOTS_DIR` and `SCREENSHOTS_MOUNT_UNIT` stay empty in `paths.env`; that directory is never touched and no unit is created for it. |
-| `--only-screenshots`, `--no-thumbnails` | Enable screenshots, disable thumbnails. |
-| `--all` | Enable both targets (default when run non-interactively without flags). |
-| `--screenshots-dir PATH` | Use `PATH` as the screenshots directory instead of asking. |
-| `--size-thumbnails SIZE`, `--size-screenshots SIZE` | RAM cap for the tmpfs mount, e.g. `512M`, `1G`, `1024K`. A bare number means MiB. Defaults: `512M` / `256M`. |
-| `--keep-content` | Keep the current contents of the enabled directories (see step 3 above) instead of asking. |
-| `--wipe-content` | Wipe the current contents of the enabled directories without asking. |
-
-Without flags and outside a terminal (no TTY), existing contents are wiped and the default caps are used.
-
-Examples:
-
-```bash
-./install.sh --only-thumbnails
-./install.sh --all --screenshots-dir "$HOME/Pictures/Screenshots"
-./install.sh --only-screenshots --screenshots-dir "$HOME/Screenshots"
-./install.sh --all --size-thumbnails 1G --size-screenshots 512M --keep-content
-```
-
-`uninstall.sh` and the FIFO rotation worker read `ENABLE_THUMBNAILS` / `ENABLE_SCREENSHOTS` from `paths.env` and only handle the enabled targets (state files from older versions without these keys are treated as "both enabled").
+`uninstall.sh` and the FIFO rotation worker read the target list from `paths.env` (state files from older versions with `THUMBNAILS_*` / `SCREENSHOTS_*` keys are still understood).
 
 To completely revert changes and return directories back to regular disk storage:
 
@@ -139,16 +106,16 @@ After installation, use the following manual checks.
 
 ### Mounts
 
-Check that thumbnails are mounted in tmpfs:
+Print every configured target from the state file and check that it is mounted in tmpfs:
 
 ```bash
-findmnt "${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
-```
+STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader/paths.env"
+source "$STATE_FILE"
 
-If screenshots were enabled during installation, replace `/path/to/screenshots` with the chosen directory and check it too:
-
-```bash
-findmnt "/path/to/screenshots"
+for (( n = 1; n <= TARGET_COUNT; n++ )); do
+    p="TARGET_${n}_PATH"
+    findmnt "${!p}"
+done
 ```
 
 ### Systemd units
@@ -159,11 +126,10 @@ Source the saved state file to obtain the generated unit names, then list mount 
 STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader/paths.env"
 source "$STATE_FILE"
 
-systemctl list-units --type=mount | grep -F "$THUMBNAILS_MOUNT_UNIT"
-
-if [[ -n "$SCREENSHOTS_MOUNT_UNIT" ]]; then
-    systemctl list-units --type=mount | grep -F "$SCREENSHOTS_MOUNT_UNIT"
-fi
+for (( n = 1; n <= TARGET_COUNT; n++ )); do
+    u="TARGET_${n}_UNIT"
+    systemctl list-units --type=mount | grep -F "${!u}"
+done
 ```
 
 Check the FIFO rotation user service:
@@ -172,17 +138,18 @@ Check the FIFO rotation user service:
 systemctl --user status tmpfs-bind-mounts-fifo-rotation.service
 ```
 
+### Install log
+
+The installer writes its full output to `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/install.log`. On a failed run the failing step, command, exit code and the rollback messages are appended there.
+
 ### Manual FIFO rotation test
 
 > [!WARNING]
-> The commands below intentionally write hundreds of megabytes into tmpfs and will trigger FIFO rotation. Do not run them while low on RAM.
+> The commands below intentionally write large amounts of data into tmpfs and will trigger FIFO rotation. Do not run them while low on RAM.
 
-The FIFO worker derives its soft threshold from the configured cap (~88%):
+The FIFO worker derives each target's soft threshold from its configured cap (~88%): for the `512M` default that is 461373 KiB, for the `256M` default 230686 KiB.
 
-- thumbnails: 88% of `THUMBNAILS_SIZE` (e.g. 461373 KiB for the `512M` default)
-- screenshots: 88% of `SCREENSHOTS_SIZE` (e.g. 230686 KiB for the `256M` default)
-
-Thumbnails:
+Using thumbnails as an example (three 160 MiB files on a 512M cap):
 
 ```bash
 THUMB_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
@@ -195,22 +162,7 @@ sleep 2
 ls -l "$THUMB_DIR"/fifo-test-*.bin
 ```
 
-The oldest file (`fifo-test-oldest.bin`) should be deleted; the middle and newest files should remain.
-
-If screenshots were enabled, repeat with the screenshots directory using 80 MiB files:
-
-```bash
-SCREEN_DIR="/path/to/screenshots"
-dd if=/dev/zero of="$SCREEN_DIR/fifo-test-oldest.bin" bs=1M count=80 status=progress
-sleep 1
-dd if=/dev/zero of="$SCREEN_DIR/fifo-test-middle.bin" bs=1M count=80 status=progress
-sleep 1
-dd if=/dev/zero of="$SCREEN_DIR/fifo-test-newest.bin" bs=1M count=80 status=progress
-sleep 2
-ls -l "$SCREEN_DIR"/fifo-test-*.bin
-```
-
-Again, the oldest file should be gone.
+The oldest file (`fifo-test-oldest.bin`) should be deleted; the middle and newest files should remain. For any other target, scale the file sizes so that the third file crosses that target's threshold.
 
 ## Contributing (Help Wanted)
 

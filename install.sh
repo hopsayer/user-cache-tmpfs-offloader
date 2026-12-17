@@ -3,89 +3,20 @@ set -eE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Target selection via ENABLE_* flags.
-# The last conflicting flag wins, so the initial state is "not decided yet".
-ENABLE_THUMBNAILS=""
-ENABLE_SCREENSHOTS=""
-SCREENSHOTS_DIR_ARG=""
-THUMBNAILS_SIZE_ARG=""
-SCREENSHOTS_SIZE_ARG=""
-KEEP_CONTENT_ARG=""
-remaining_args=()
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --only-thumbnails|--no-screenshots)
-            ENABLE_THUMBNAILS=1
-            ENABLE_SCREENSHOTS=0
-            shift
-            ;;
-        --only-screenshots|--no-thumbnails)
-            ENABLE_THUMBNAILS=0
-            ENABLE_SCREENSHOTS=1
-            shift
-            ;;
-        --all)
-            ENABLE_THUMBNAILS=1
-            ENABLE_SCREENSHOTS=1
-            shift
-            ;;
-        --screenshots-dir)
-            if [[ $# -lt 2 ]]; then
-                echo "Error: --screenshots-dir requires a path argument." >&2
-                exit 1
-            fi
-            SCREENSHOTS_DIR_ARG="$2"
-            shift 2
-            ;;
-        --size-thumbnails)
-            if [[ $# -lt 2 ]]; then
-                echo "Error: --size-thumbnails requires a size argument (e.g. 512M)." >&2
-                exit 1
-            fi
-            THUMBNAILS_SIZE_ARG="$2"
-            shift 2
-            ;;
-        --size-screenshots)
-            if [[ $# -lt 2 ]]; then
-                echo "Error: --size-screenshots requires a size argument (e.g. 256M)." >&2
-                exit 1
-            fi
-            SCREENSHOTS_SIZE_ARG="$2"
-            shift 2
-            ;;
-        --keep-content)
-            KEEP_CONTENT_ARG=1
-            shift
-            ;;
-        --wipe-content)
-            KEEP_CONTENT_ARG=0
-            shift
-            ;;
-        *)
-            remaining_args+=("$1")
-            shift
-            ;;
-    esac
-done
-set -- "${remaining_args[@]}"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
+STATE_FILE="$STATE_HOME/paths.env"
+LOG_FILE="$STATE_HOME/install.log"
 
-if [[ $# -gt 0 ]]; then
-    echo "Error: unknown arguments: $*" >&2
-    echo "Usage: $0 [--only-thumbnails|--no-screenshots|--only-screenshots|--no-thumbnails|--all]" >&2
-    echo "          [--screenshots-dir PATH] [--size-thumbnails SIZE] [--size-screenshots SIZE]" >&2
-    echo "          [--keep-content|--wipe-content]" >&2
-    exit 1
-fi
+STEP="preflight"
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 ask_yes_no() {
     local prompt="$1"
     local default_answer="$2"
     local answer=""
-
-    if [[ ! -t 0 ]]; then
-        [[ "$default_answer" == "y" ]]
-        return
-    fi
 
     if [[ "$default_answer" == "y" ]]; then
         read -r -p "$prompt [Y/n]: " answer || answer=""
@@ -130,7 +61,7 @@ size_to_kb() {
     esac
 }
 
-# Everything that is stored in tmpfs is kept below this share of the cap,
+# Everything stored in tmpfs is kept below this share of the cap,
 # leaving headroom before the mount runs out of space.
 limit_kb_for_size() {
     printf '%s' "$(( $(size_to_kb "$1") * 88 / 100 ))"
@@ -141,11 +72,6 @@ ask_size() {
     local default_value="$2"
     local answer=""
     local normalized=""
-
-    if [[ ! -t 0 ]]; then
-        printf '%s' "$default_value"
-        return 0
-    fi
 
     while true; do
         read -r -p "$prompt [$default_value]: " answer || answer=""
@@ -161,167 +87,17 @@ ask_size() {
     done
 }
 
-# Detect XDG paths without guessing localized names.
-THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
-
-PICTURES_DIR=""
-if command -v xdg-user-dir >/dev/null 2>&1; then
-    PICTURES_DIR="$(xdg-user-dir PICTURES 2>/dev/null || true)"
-fi
-if [[ -z "${PICTURES_DIR:-}" ]]; then
-    PICTURES_DIR="$HOME/Pictures"
-fi
-
-# Interactive screenshots path selection: number from the list, full path, or empty to skip.
-select_screenshots_dir() {
-    local choice=""
-    local subdirs=()
-    local idx=1
-    local d=""
-
-    if [[ ! -t 0 ]]; then
-        return 0
-    fi
-
-    echo "Pictures dir: $PICTURES_DIR"
-    mapfile -t subdirs < <(find "$PICTURES_DIR" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | sort)
-    if [[ ${#subdirs[@]} -gt 0 ]]; then
-        echo "Subdirectories found:"
-        for d in "${subdirs[@]}"; do
-            printf "  %d) %s\n" "$idx" "$d"
-            idx=$((idx+1))
-        done
-    else
-        echo "No subdirectories found in $PICTURES_DIR."
-    fi
-
-    read -r -p "Enter number, full path, or leave empty to skip: " choice || choice=""
-    # Accept "~/x" and relative input; systemd units need absolute paths.
-    choice="${choice/#\~/$HOME}"
-    if [[ -z "$choice" ]]; then
-        SCREENSHOTS_DIR=""
-    elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#subdirs[@]} )); then
-        SCREENSHOTS_DIR="${subdirs[$((choice-1))]}"
-    elif [[ "$choice" != /* ]]; then
-        SCREENSHOTS_DIR="$PWD/$choice"
-    else
-        SCREENSHOTS_DIR="$choice"
-    fi
-}
-
-# Resolve screenshots path or skip it (no guessing).
-resolve_screenshots_dir() {
-    if [[ -n "$SCREENSHOTS_DIR_ARG" ]]; then
-        SCREENSHOTS_DIR="${SCREENSHOTS_DIR_ARG/#\~/$HOME}"
-        if [[ "$SCREENSHOTS_DIR" != /* ]]; then
-            SCREENSHOTS_DIR="$PWD/$SCREENSHOTS_DIR"
-        fi
-        return 0
-    fi
-    if [[ ! -t 0 ]]; then
-        echo "Warning: --screenshots-dir not set and no interactive input; screenshots will be skipped." >&2
-        SCREENSHOTS_DIR=""
-        return 0
-    fi
-    select_screenshots_dir
-    if [[ -z "$SCREENSHOTS_DIR" ]]; then
-        echo "Screenshots directory skipped."
-    fi
-}
-
-SCREENSHOTS_DIR=""
-
-if [[ -z "$ENABLE_THUMBNAILS" && -z "$ENABLE_SCREENSHOTS" ]]; then
-    if [[ -t 0 ]]; then
-        if ask_yes_no "Enable thumbnails tmpfs offload ($THUMBNAILS_DIR)?" "y"; then
-            ENABLE_THUMBNAILS=1
-        else
-            ENABLE_THUMBNAILS=0
-        fi
-        if ask_yes_no "Enable screenshots tmpfs offload?" "y"; then
-            ENABLE_SCREENSHOTS=1
-        else
-            ENABLE_SCREENSHOTS=0
-        fi
-    else
-        # Non-interactive without flags: keep the historical behaviour (both enabled).
-        ENABLE_THUMBNAILS=1
-        ENABLE_SCREENSHOTS=1
-    fi
-fi
-
-if [[ "$ENABLE_THUMBNAILS" != "1" && "$ENABLE_SCREENSHOTS" != "1" ]]; then
-    echo "Nothing selected, exiting."
-    exit 0
-fi
-
-if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
-    resolve_screenshots_dir
-    # Normalize ".." / "." and trailing slashes for the systemd unit name.
-    if [[ -n "$SCREENSHOTS_DIR" ]]; then
-        SCREENSHOTS_DIR="$(realpath -m -- "$SCREENSHOTS_DIR" 2>/dev/null || printf '%s' "$SCREENSHOTS_DIR")"
-    fi
-    # Normalize "a/../b" and trailing slashes for the unit name.
-    [[ -n "$SCREENSHOTS_DIR" ]] && SCREENSHOTS_DIR="$(cd "$SCREENSHOTS_DIR" 2>/dev/null && pwd || echo "$SCREENSHOTS_DIR")"
-    if [[ -z "$SCREENSHOTS_DIR" ]]; then
-        # --no-thumbnails + skipped screenshots would leave nothing to install.
-        if [[ "$ENABLE_THUMBNAILS" != "1" ]]; then
-            echo "Nothing selected, exiting."
-            exit 0
-        fi
-        echo "Warning: screenshots were selected but no path was provided; screenshots will be skipped." >&2
-        ENABLE_SCREENSHOTS=0
-    fi
-fi
-
-# ---- RAM caps ----
-THUMBNAILS_SIZE=""
-SCREENSHOTS_SIZE=""
-if [[ "$ENABLE_THUMBNAILS" == "1" ]]; then
-    if [[ -n "$THUMBNAILS_SIZE_ARG" ]]; then
-        if ! THUMBNAILS_SIZE="$(normalize_size "$THUMBNAILS_SIZE_ARG")"; then
-            echo "Error: invalid --size-thumbnails value: '$THUMBNAILS_SIZE_ARG'." >&2
-            exit 1
-        fi
-    else
-        THUMBNAILS_SIZE="$(ask_size "RAM cap for thumbnails tmpfs" "512M")"
-    fi
-fi
-if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
-    if [[ -n "$SCREENSHOTS_SIZE_ARG" ]]; then
-        if ! SCREENSHOTS_SIZE="$(normalize_size "$SCREENSHOTS_SIZE_ARG")"; then
-            echo "Error: invalid --size-screenshots value: '$SCREENSHOTS_SIZE_ARG'." >&2
-            exit 1
-        fi
-    else
-        SCREENSHOTS_SIZE="$(ask_size "RAM cap for screenshots tmpfs" "256M")"
-    fi
-fi
-
-# ---- What to do with the current contents ----
-# thumbnails are a regenerable cache: wiped silently by default.
-# screenshots may hold things worth keeping: asked about, default "keep".
-KEEP_THUMBNAILS=0
-KEEP_SCREENSHOTS=0
-if [[ "$KEEP_CONTENT_ARG" == "1" ]]; then
-    [[ "$ENABLE_THUMBNAILS" == "1" ]] && KEEP_THUMBNAILS=1
-    [[ "$ENABLE_SCREENSHOTS" == "1" ]] && KEEP_SCREENSHOTS=1
-elif [[ "$KEEP_CONTENT_ARG" == "0" ]]; then
-    : # explicit wipe requested
-else
-    if [[ "$ENABLE_SCREENSHOTS" == "1" && -t 0 ]]; then
-        if ask_yes_no "Keep current contents of $SCREENSHOTS_DIR? (whatever does not fit in RAM stays in ${SCREENSHOTS_DIR}-backup)" "y"; then
-            KEEP_SCREENSHOTS=1
-        fi
-    fi
-fi
-
-if [[ "$ENABLE_THUMBNAILS" == "1" && "$KEEP_THUMBNAILS" != "1" ]]; then
-    echo "Existing thumbnails will be removed (they are regenerated automatically)."
-fi
+# ---------------------------------------------------------------------------
+# Preflight
+# ---------------------------------------------------------------------------
 
 if [ "$EUID" -eq 0 ]; then
     echo "Error: Run this script as a regular user (it will ask for sudo when needed)." >&2
+    exit 1
+fi
+
+if [[ ! -t 0 ]]; then
+    echo "Error: this installer is interactive; run it in a terminal." >&2
     exit 1
 fi
 
@@ -330,42 +106,199 @@ if ! command -v inotifywait >/dev/null 2>&1; then
     exit 1
 fi
 
-THUMBNAILS_MOUNT_UNIT=""
-SCREENSHOTS_MOUNT_UNIT=""
-THUMBNAILS_LIMIT_KB=0
-SCREENSHOTS_LIMIT_KB=0
-if [[ "$ENABLE_THUMBNAILS" == "1" ]]; then
-    THUMBNAILS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$THUMBNAILS_DIR")"
-    THUMBNAILS_LIMIT_KB="$(limit_kb_for_size "$THUMBNAILS_SIZE")"
+mkdir -p "$STATE_HOME"
+# Keep a full log of the run; overwritten on every install.
+exec > >(tee "$LOG_FILE") 2>&1
+
+# ---------------------------------------------------------------------------
+# Target candidates
+# ---------------------------------------------------------------------------
+
+# Detect XDG paths without guessing localized names.
+THUMBNAILS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
+PICTURES_DIR=""
+if command -v xdg-user-dir >/dev/null 2>&1; then
+    PICTURES_DIR="$(xdg-user-dir PICTURES 2>/dev/null || true)"
 fi
-if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
-    SCREENSHOTS_MOUNT_UNIT="$(systemd-escape -p --suffix=mount "$SCREENSHOTS_DIR")"
-    SCREENSHOTS_LIMIT_KB="$(limit_kb_for_size "$SCREENSHOTS_SIZE")"
+if [[ -z "${PICTURES_DIR:-}" ]]; then
+    PICTURES_DIR="$HOME/Pictures"
 fi
 
-STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
-STATE_FILE="$STATE_HOME/paths.env"
-mkdir -p "$STATE_HOME"
-cat > "$STATE_FILE" <<EOF
-ENABLE_THUMBNAILS="$ENABLE_THUMBNAILS"
-ENABLE_SCREENSHOTS="$ENABLE_SCREENSHOTS"
-THUMBNAILS_DIR="$THUMBNAILS_DIR"
-SCREENSHOTS_DIR="$SCREENSHOTS_DIR"
-THUMBNAILS_MOUNT_UNIT="$THUMBNAILS_MOUNT_UNIT"
-SCREENSHOTS_MOUNT_UNIT="$SCREENSHOTS_MOUNT_UNIT"
-THUMBNAILS_SIZE="$THUMBNAILS_SIZE"
-SCREENSHOTS_SIZE="$SCREENSHOTS_SIZE"
-EOF
+# Parallel arrays describing every proposed / chosen directory.
+CAND_PATHS=()
+CAND_SELECTED=()
+CAND_CACHE=()
+CAND_DEFAULT_SIZE=()
+
+add_candidate() {
+    local path="$1"
+    local selected="$2"
+    local is_cache="$3"
+    local default_size="$4"
+    local i
+
+    path="$(realpath -m -- "$path" 2>/dev/null || printf '%s' "$path")"
+    for i in "${!CAND_PATHS[@]}"; do
+        [[ "${CAND_PATHS[$i]}" == "$path" ]] && return 0
+    done
+    CAND_PATHS+=( "$path" )
+    CAND_SELECTED+=( "$selected" )
+    CAND_CACHE+=( "$is_cache" )
+    CAND_DEFAULT_SIZE+=( "$default_size" )
+}
+
+# Thumbnails are a regenerable cache: proposed first, selected, wiped by default.
+add_candidate "$THUMBNAILS_DIR" 1 1 512M
+
+# Subdirectories of the XDG Pictures directory. Ones that look like a
+# screenshots folder are preselected; everything else is offered but off.
+if [[ -d "$PICTURES_DIR" ]]; then
+    while IFS= read -r subdir; do
+        [[ -n "$subdir" ]] || continue
+        base="$(basename -- "$subdir")"
+        if [[ "${base,,}" =~ (screen|сним|скрин|snim) ]]; then
+            add_candidate "$subdir" 1 0 256M
+        else
+            add_candidate "$subdir" 0 0 256M
+        fi
+    done < <(find "$PICTURES_DIR" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | sort)
+fi
+
+render_menu() {
+    local i
+    echo
+    echo "Targets:"
+    for i in "${!CAND_PATHS[@]}"; do
+        if [[ "${CAND_SELECTED[$i]}" == "1" ]]; then
+            printf '  %2d) [x] %s\n' "$(( i + 1 ))" "${CAND_PATHS[$i]}"
+        else
+            printf '  %2d) [ ] %s\n' "$(( i + 1 ))" "${CAND_PATHS[$i]}"
+        fi
+    done
+    echo "  c) add a custom path"
+    echo "Numbers toggle entries, 'c' adds a path, Enter accepts."
+}
+
+add_custom_target() {
+    local path=""
+    local base=""
+
+    read -r -p "Path: " path || path=""
+    path="${path/#\~/$HOME}"
+    path="${path//[[:space:]]/}"
+    if [[ -z "$path" ]]; then
+        return 0
+    fi
+    if [[ "$path" != /* ]]; then
+        path="$PWD/$path"
+    fi
+    path="$(realpath -m -- "$path" 2>/dev/null || printf '%s' "$path")"
+    if [[ -e "$path" && ! -d "$path" ]]; then
+        echo "Not a directory: $path" >&2
+        return 0
+    fi
+    if [[ "$path" == "/" || "$path" == "$HOME" ]]; then
+        echo "Refusing to use $path as a target." >&2
+        return 0
+    fi
+    base="$(basename -- "$path")"
+    if [[ "${base,,}" =~ (thumbnails|cache) ]]; then
+        add_candidate "$path" 1 1 512M
+    else
+        add_candidate "$path" 1 0 256M
+    fi
+}
+
+while true; do
+    render_menu
+    read -r -p "Selection: " selection || selection=""
+    selection="${selection//,/ }"
+    [[ -z "${selection//[[:space:]]/}" ]] && break
+    for token in $selection; do
+        if [[ "$token" == "c" || "$token" == "C" ]]; then
+            add_custom_target
+        elif [[ "$token" =~ ^[0-9]+$ ]] && (( token >= 1 && token <= ${#CAND_PATHS[@]} )); then
+            if [[ "${CAND_SELECTED[$((token-1))]}" == "1" ]]; then
+                CAND_SELECTED[$((token-1))]=0
+            else
+                CAND_SELECTED[$((token-1))]=1
+            fi
+        else
+            echo "Unknown choice: $token" >&2
+        fi
+    done
+done
+
+TARGET_PATHS=()
+TARGET_CACHE=()
+TARGET_DEFAULT_SIZES=()
+for i in "${!CAND_PATHS[@]}"; do
+    [[ "${CAND_SELECTED[$i]}" == "1" ]] || continue
+    TARGET_PATHS+=( "${CAND_PATHS[$i]}" )
+    TARGET_CACHE+=( "${CAND_CACHE[$i]}" )
+    TARGET_DEFAULT_SIZES+=( "${CAND_DEFAULT_SIZE[$i]}" )
+done
+
+if [[ ${#TARGET_PATHS[@]} -eq 0 ]]; then
+    echo "Nothing selected, exiting."
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Per-target questions: RAM cap and what to do with current contents
+# ---------------------------------------------------------------------------
+
+TARGET_SIZES=()
+TARGET_KEEP=()
+for i in "${!TARGET_PATHS[@]}"; do
+    TARGET_SIZES+=( "$(ask_size "RAM cap for ${TARGET_PATHS[$i]}" "${TARGET_DEFAULT_SIZES[$i]}")" )
+done
+
+for i in "${!TARGET_PATHS[@]}"; do
+    if [[ "${TARGET_CACHE[$i]}" == "1" ]]; then
+        TARGET_KEEP+=( 0 )
+        echo "Existing contents of ${TARGET_PATHS[$i]} will be removed (cache, regenerated automatically)."
+    else
+        if ask_yes_no "Keep current contents of ${TARGET_PATHS[$i]}? (whatever does not fit in RAM stays in ${TARGET_PATHS[$i]}-backup)" "y"; then
+            TARGET_KEEP+=( 1 )
+        else
+            TARGET_KEEP+=( 0 )
+        fi
+    fi
+done
+
+# Derived values.
+TARGET_UNITS=()
+TARGET_LIMITS=()
+for i in "${!TARGET_PATHS[@]}"; do
+    TARGET_UNITS+=( "$(systemd-escape -p --suffix=mount "${TARGET_PATHS[$i]}")" )
+    TARGET_LIMITS+=( "$(limit_kb_for_size "${TARGET_SIZES[$i]}")" )
+done
+
+{
+    echo "TARGET_COUNT=\"${#TARGET_PATHS[@]}\""
+    for i in "${!TARGET_PATHS[@]}"; do
+        n=$(( i + 1 ))
+        echo "TARGET_${n}_PATH=\"${TARGET_PATHS[$i]}\""
+        echo "TARGET_${n}_SIZE=\"${TARGET_SIZES[$i]}\""
+        echo "TARGET_${n}_UNIT=\"${TARGET_UNITS[$i]}\""
+    done
+} > "$STATE_FILE"
+
+# ---------------------------------------------------------------------------
+# Transaction helpers
+# ---------------------------------------------------------------------------
 
 render_template() {
+    local path="$1"
+    local size="$2"
     sed -e "s|{{USER}}|$USER|g" \
         -e "s|{{UID}}|$(id -u)|g" \
         -e "s|{{GID}}|$(id -g)|g" \
         -e "s|{{HOME}}|$HOME|g" \
-        -e "s|{{THUMBNAILS_DIR}}|$THUMBNAILS_DIR|g" \
-        -e "s|{{SCREENSHOTS_DIR}}|$SCREENSHOTS_DIR|g" \
-        -e "s|{{THUMBNAILS_SIZE}}|$THUMBNAILS_SIZE|g" \
-        -e "s|{{SCREENSHOTS_SIZE}}|$SCREENSHOTS_SIZE|g" "$1"
+        -e "s|{{TARGET_PATH}}|$path|g" \
+        -e "s|{{TARGET_SIZE}}|$size|g" \
+        "$SCRIPT_DIR/src/systemd/system/tmpfs.mount.template"
 }
 
 is_tmpfs_mount() {
@@ -374,11 +307,13 @@ is_tmpfs_mount() {
 
 STAGED_DIRS=()
 STAGED_BACKUPS=()
+STAGED_LIMITS=()
 MOUNT_UNITS_INSTALLED=()
 LEFTOVER_BACKUPS=()
 
 stage_dir() {
     local dir="$1"
+    local limit_kb="$2"
     local staging="${dir}-backup"
     local mode=""
 
@@ -391,12 +326,14 @@ stage_dir() {
     chmod "$mode" -- "$dir"
     STAGED_DIRS+=( "$dir" )
     STAGED_BACKUPS+=( "$staging" )
+    STAGED_LIMITS+=( "$limit_kb" )
     echo "    Moved aside: $dir -> $staging"
 }
 
 prepare_dir() {
     local dir="$1"
     local keep="$2"
+    local limit_kb="$3"
 
     if is_tmpfs_mount "$dir"; then
         echo "    $dir is already on tmpfs; leaving its contents as is."
@@ -404,15 +341,16 @@ prepare_dir() {
         return 0
     fi
     if [[ "$keep" == "1" && -d "$dir" ]] && [[ -n "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
-        stage_dir "$dir"
+        stage_dir "$dir" "$limit_kb"
     else
         mkdir -p -- "$dir"
         find "$dir" -mindepth 1 -delete
     fi
 }
 
-# Move the newest files back into tmpfs until the soft limit is reached;
-# whatever does not fit stays in the staging directory.
+# Move the newest files back into tmpfs until the soft limit is reached.
+# Files keep their mtime (rename on the same filesystem), so the FIFO
+# rotator's oldest-first ordering matches the original one.
 restore_staged() {
     local dir="$1"
     local staging="$2"
@@ -443,13 +381,20 @@ restore_staged() {
 
 rollback_install() {
     local rc=$?
+    local failed_cmd="$BASH_COMMAND"
     set +e
     local i=0
     local dir=""
     local staging=""
     local unit=""
 
-    echo "!!! Installation failed; rolling back..." >&2
+    echo
+    echo "!!! Installation failed." >&2
+    echo "!!! Step:    ${STEP:-unknown}" >&2
+    echo "!!! Command: $failed_cmd" >&2
+    echo "!!! Exit:    $rc" >&2
+    echo "!!! Log:     $LOG_FILE" >&2
+    echo "!!! Rolling back..." >&2
     for i in "${!STAGED_DIRS[@]}"; do
         dir="${STAGED_DIRS[$i]}"
         staging="${STAGED_BACKUPS[$i]}"
@@ -478,41 +423,32 @@ rollback_install() {
 }
 trap rollback_install ERR
 
+# ---------------------------------------------------------------------------
+# Installation
+# ---------------------------------------------------------------------------
+
+STEP="preparing directories"
 echo ">>> 1. Preparing directories..."
-if [[ "$ENABLE_THUMBNAILS" == "1" ]]; then
-    prepare_dir "$THUMBNAILS_DIR" "$KEEP_THUMBNAILS"
-else
-    echo "Thumbnails directory skipped."
-fi
-if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
-    prepare_dir "$SCREENSHOTS_DIR" "$KEEP_SCREENSHOTS"
-else
-    echo "Screenshots directory skipped."
-fi
+for i in "${!TARGET_PATHS[@]}"; do
+    prepare_dir "${TARGET_PATHS[$i]}" "${TARGET_KEEP[$i]}" "${TARGET_LIMITS[$i]}"
+done
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
 
+STEP="installing system mount units"
 echo ">>> 2. Installing system .mount units (requires sudo)..."
-if [[ "$ENABLE_THUMBNAILS" == "1" ]]; then
-    render_template "$SCRIPT_DIR/src/systemd/system/thumbnails.mount.template" | sudo tee "/etc/systemd/system/$THUMBNAILS_MOUNT_UNIT" > /dev/null
-    MOUNT_UNITS_INSTALLED+=( "$THUMBNAILS_MOUNT_UNIT" )
-fi
-if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
-    render_template "$SCRIPT_DIR/src/systemd/system/screenshots.mount.template" | sudo tee "/etc/systemd/system/$SCREENSHOTS_MOUNT_UNIT" > /dev/null
-    MOUNT_UNITS_INSTALLED+=( "$SCREENSHOTS_MOUNT_UNIT" )
-fi
-
+for i in "${!TARGET_PATHS[@]}"; do
+    render_template "${TARGET_PATHS[$i]}" "${TARGET_SIZES[$i]}" | sudo tee "/etc/systemd/system/${TARGET_UNITS[$i]}" > /dev/null
+    MOUNT_UNITS_INSTALLED+=( "${TARGET_UNITS[$i]}" )
+done
 sudo systemctl daemon-reload
 sudo systemctl enable --now "${MOUNT_UNITS_INSTALLED[@]}"
 
+STEP="restoring preserved contents"
 echo ">>> 3. Restoring preserved contents..."
 for i in "${!STAGED_DIRS[@]}"; do
     dir="${STAGED_DIRS[$i]}"
     staging="${STAGED_BACKUPS[$i]}"
-    if [[ "$dir" == "$THUMBNAILS_DIR" ]]; then
-        limit_kb="$THUMBNAILS_LIMIT_KB"
-    else
-        limit_kb="$SCREENSHOTS_LIMIT_KB"
-    fi
+    limit_kb="${STAGED_LIMITS[$i]}"
     restore_staged "$dir" "$staging" "$limit_kb"
     if [[ -d "$staging" ]] && [[ -z "$(find "$staging" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
         rmdir "$staging"
@@ -523,6 +459,7 @@ for i in "${!STAGED_DIRS[@]}"; do
     fi
 done
 
+STEP="installing user rotation service"
 echo ">>> 4. Installing FIFO rotation script and user service..."
 install -m 755 "$SCRIPT_DIR/src/bin/tmpfs-bind-mounts-fifo-rotation.sh" "$HOME/.local/bin/"
 install -m 644 "$SCRIPT_DIR/src/systemd/user/tmpfs-bind-mounts-fifo-rotation.service" "$HOME/.config/systemd/user/"
@@ -532,18 +469,13 @@ systemctl --user enable --now tmpfs-bind-mounts-fifo-rotation.service
 
 trap - ERR
 
+STEP="done"
 echo ">>> Done!"
-if [[ "$ENABLE_THUMBNAILS" == "1" ]]; then
-    echo "    Thumbnails: $THUMBNAILS_DIR ($THUMBNAILS_SIZE, unit: $THUMBNAILS_MOUNT_UNIT)"
-else
-    echo "    Thumbnails: skipped."
-fi
-if [[ "$ENABLE_SCREENSHOTS" == "1" ]]; then
-    echo "    Screenshots: $SCREENSHOTS_DIR ($SCREENSHOTS_SIZE, unit: $SCREENSHOTS_MOUNT_UNIT)"
-else
-    echo "    Screenshots: skipped."
-fi
+for i in "${!TARGET_PATHS[@]}"; do
+    echo "    ${TARGET_PATHS[$i]}: ${TARGET_SIZES[$i]} (unit: ${TARGET_UNITS[$i]})"
+done
 echo "    FIFO rotation service: tmpfs-bind-mounts-fifo-rotation.service"
+echo "    Log: $LOG_FILE"
 
 if [[ ${#LEFTOVER_BACKUPS[@]} -gt 0 ]]; then
     echo
@@ -551,15 +483,11 @@ if [[ ${#LEFTOVER_BACKUPS[@]} -gt 0 ]]; then
     for staging in "${LEFTOVER_BACKUPS[@]}"; do
         echo "    $staging ($(du -sh -- "$staging" 2>/dev/null | cut -f1))"
     done
-    if [[ -t 0 ]]; then
-        if ask_yes_no "Delete the leftover copies now?" "n"; then
-            for staging in "${LEFTOVER_BACKUPS[@]}"; do
-                rm -rf -- "$staging"
-            done
-            echo "    Leftover copies removed."
-        else
-            echo "    Leftover copies kept."
-        fi
+    if ask_yes_no "Delete the leftover copies now?" "n"; then
+        for staging in "${LEFTOVER_BACKUPS[@]}"; do
+            rm -rf -- "$staging"
+        done
+        echo "    Leftover copies removed."
     else
         echo "    Leftover copies kept."
     fi
