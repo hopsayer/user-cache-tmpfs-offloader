@@ -10,10 +10,10 @@ Cross-distro installer that offloads any directory you choose to RAM (`tmpfs`) v
 
 ## How It Works
 
-The installer is interactive. It dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the chosen paths, their RAM caps and the unit names in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same target list even if the locale changes. A full log of the run is kept in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/install.log` (overwritten on every install).
+The installer is interactive by default (see [Non-interactive use](#non-interactive-use)). It dynamically generates systemd `.mount` unit names using `systemd-escape` and stores the chosen paths, their RAM caps and the unit names in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/paths.env`, so install, uninstall and the rotation worker all use the same target list even if the locale changes. A full log of the run is kept in `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/install.log` (overwritten on every install).
 
 1. **Systemd RAM Mounts:** Deploys one system `.mount` unit per chosen directory, mounting it as `tmpfs` at boot with strict user-only permissions (`0700`). Each target gets its own size cap (defaults: **512 MB** for directories recognised as a cache, **256 MB** otherwise).
-2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on every chosen target. Whenever new files appear and a directory's usage crosses its soft threshold (88% of the configured cap, i.e. ~450 MB for the 512 MB default), the oldest files are automatically pruned.
+2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on every chosen target. Whenever new files appear and a directory's usage crosses its soft threshold (88% of the configured cap, i.e. ~450 MB for the 512 MB default), the oldest files are automatically pruned. Rotation is silent by design: it only evicts files, with no notifications or log output.
 3. **Existing contents:** Directories that look like a cache (e.g. `~/.cache/thumbnails`) are a regenerable cache and are wiped without asking. For every other target the installer asks whether to keep the current contents; if kept, the directory is renamed to `<dir>-backup` (an instant rename on the same filesystem), mounted, and then the newest files are moved back until 88% of the cap is used. Whatever does not fit stays in `<dir>-backup`, and the installer then asks whether to delete that leftover copy. If everything fits, the backup directory is removed automatically. Because files are renamed rather than copied, their mtimes survive, so the FIFO ordering stays as it was.
 4. **Failure handling:** When the installation fails midway, staged directories and the units created so far are rolled back; the failing step, command and exit code are recorded in the log.
 
@@ -146,7 +146,7 @@ systemctl --user status tmpfs-bind-mounts-fifo-rotation.service
 
 ### Install log
 
-The installer writes its full output to `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/install.log`. On a failed run the failing step, command, exit code and the rollback messages are appended there.
+The installer writes its full output to `${XDG_STATE_HOME:-~/.local/state}/user-cache-tmpfs-offloader/install.log`, overwritten on every run. On a failed run the failing step, command, exit code and the rollback messages are included.
 
 ### Manual FIFO rotation test
 
