@@ -15,10 +15,11 @@ The installer is interactive by default (see [Non-interactive use](#non-interact
 1. **Systemd RAM Mounts:** Deploys one system `.mount` unit per chosen directory, mounting it as `tmpfs` at boot with strict user-only permissions (`0700`). Each target gets its own size cap (defaults: **512 MB** for directories recognised as a cache, **256 MB** otherwise).
 2. **Real-Time FIFO Watcher:** Installs a user systemd service running `inotifywait` on every chosen target. Whenever new files appear and a directory's usage crosses its soft threshold (88% of the configured cap, i.e. ~450 MB for the 512 MB default), the oldest files are automatically pruned. Rotation is silent by design: it only evicts files, with no notifications or log output.
 3. **Existing contents:** Directories that look like a cache (e.g. `~/.cache/thumbnails`) are a regenerable cache and are wiped without asking. For every other target the installer asks whether to keep the current contents; if kept, the directory is renamed to `<dir>-backup` (an instant rename on the same filesystem), mounted, and then the newest files are moved back until 88% of the cap is used. Whatever does not fit stays in `<dir>-backup`, and the installer then asks whether to delete that leftover copy. If everything fits, the backup directory is removed automatically. Because files are renamed rather than copied, their mtimes survive, so the FIFO ordering stays as it was.
-4. **Failure handling:** When the installation fails midway, staged directories and the units created so far are rolled back; the failing step, command and exit code are recorded in the log.
+4. **File manager visibility:** gvfs/Nautilus lists mounted tmpfs directories as removable drives unless they are hidden. For every target outside a hidden directory (paths without a `/.` component) the installer maintains a marker-delimited block in `/etc/fstab` with `noauto,x-gvfs-hide`; the systemd `.mount` unit still performs the actual mount. The block is rewritten idempotently on reinstall and removed by `uninstall.sh`.
+5. **Failure handling:** When the installation fails midway, staged directories, the units created so far and the `/etc/fstab` changes are rolled back; the failing step, command and exit code are recorded in the log.
 
 > [!WARNING]
-Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutdown** — including the contents restored from `<dir>-backup`. Keeping the contents only rescues them from the initial wipe; move anything important out of tmpfs manually. On a failed installation the staged contents and units are rolled back automatically. To undo a completed installation, run `./uninstall.sh`.
+Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutdown** — including the contents restored from `<dir>-backup`. Keeping the contents only rescues them from the initial wipe; move anything important out of tmpfs manually. `./uninstall.sh` unmounts the tmpfs mounts: by default it first copies their current contents to `<dir>-backup` on disk, unmounts, and moves them back into `<dir>`; in a terminal it asks before doing so and requires confirmation to unmount without saving. On a failed installation the staged contents, units and fstab changes are rolled back automatically. To undo a completed installation, run `./uninstall.sh`.
 
 
 ## Structure
@@ -27,7 +28,8 @@ Any files stored in the tmpfs mounts are **permanently lost upon reboot or shutd
 .
 ├── src/
 │   ├── bin/
-│   │   └── tmpfs-bind-mounts-fifo-rotation.sh          # Real-time FIFO rotation watcher
+│   │   ├── tmpfs-bind-mounts-fifo-rotation.sh          # Real-time FIFO rotation watcher
+│   │   └── tmpfs-offloader-fstab.sh                    # Managed fstab block for x-gvfs-hide
 │   └── systemd/
 │       ├── system/
 │       │   └── tmpfs.mount.template                     # System tmpfs mount template (one per target)
@@ -94,7 +96,7 @@ Keep current contents of /home/user/Изображения/Снимки экра
 
 Pressing Enter accepts the defaults. If anything did not fit in RAM, the installer reports the leftover directory at the end and asks whether to delete it (default: keep).
 
-`uninstall.sh` and the FIFO rotation worker read the target list from `paths.env`.
+`uninstall.sh` and the FIFO rotation worker read the target list from `paths.env`. Because `uninstall.sh` unmounts tmpfs mounts, it rescues their contents to `<dir>-backup` on disk and moves them back after unmounting (it asks first when run in a terminal; `-y` accepts the default rescue without prompting, without skipping the rescue).
 
 ### Non-interactive use
 

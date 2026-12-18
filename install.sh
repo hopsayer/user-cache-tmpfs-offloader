@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/user-cache-tmpfs-offloader"
 STATE_FILE="$STATE_HOME/paths.env"
 LOG_FILE="$STATE_HOME/install.log"
+FSTAB_FILE="${FSTAB_FILE:-/etc/fstab}"
+FSTAB_HELPER="$SCRIPT_DIR/src/bin/tmpfs-offloader-fstab.sh"
 
 STEP="preflight"
 
@@ -168,6 +170,11 @@ fi
 
 if ! command -v inotifywait >/dev/null 2>&1; then
     echo "Error: 'inotifywait' is not installed. Please install 'inotify-tools' first." >&2
+    exit 1
+fi
+
+if [[ ! -x "$FSTAB_HELPER" ]]; then
+    echo "Error: missing executable helper: $FSTAB_HELPER" >&2
     exit 1
 fi
 
@@ -384,8 +391,10 @@ else
         else
             if ask_yes_no "Keep current contents of ${TARGET_PATHS[$i]}? (whatever does not fit in RAM stays in ${TARGET_PATHS[$i]}-backup)" "y"; then
                 TARGET_KEEP+=( 1 )
+                echo "Will keep current contents of ${TARGET_PATHS[$i]} (whatever does not fit in RAM stays in ${TARGET_PATHS[$i]}-backup)."
             else
                 TARGET_KEEP+=( 0 )
+                echo "Current contents of ${TARGET_PATHS[$i]} will be wiped."
             fi
         fi
     done
@@ -398,6 +407,10 @@ for i in "${!TARGET_PATHS[@]}"; do
     TARGET_UNITS+=( "$(systemd-escape -p --suffix=mount "${TARGET_PATHS[$i]}")" )
     TARGET_LIMITS+=( "$(limit_kb_for_size "${TARGET_SIZES[$i]}")" )
 done
+
+# Fail early if the fstab file cannot be safely edited (broken markers,
+# unparseable content), before touching directories or systemd units.
+"$FSTAB_HELPER" check --file "$FSTAB_FILE" "${TARGET_PATHS[@]}"
 
 {
     echo "TARGET_COUNT=\"${#TARGET_PATHS[@]}\""
@@ -434,6 +447,7 @@ STAGED_BACKUPS=()
 STAGED_LIMITS=()
 MOUNT_UNITS_INSTALLED=()
 LEFTOVER_BACKUPS=()
+FSTAB_BACKUP=""
 
 stage_dir() {
     local dir="$1"
@@ -466,6 +480,9 @@ prepare_dir() {
     fi
     if [[ "$keep" == "1" && -d "$dir" ]] && [[ -n "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
         stage_dir "$dir" "$limit_kb"
+    elif [[ "$keep" == "1" ]]; then
+        echo "    $dir is empty; nothing to preserve."
+        mkdir -p -- "$dir"
     else
         mkdir -p -- "$dir"
         find "$dir" -mindepth 1 -delete
@@ -537,6 +554,16 @@ rollback_install() {
     if [[ ${#MOUNT_UNITS_INSTALLED[@]} -gt 0 ]]; then
         sudo systemctl daemon-reload 2>/dev/null
     fi
+    if [[ -n "${FSTAB_BACKUP:-}" && -f "$FSTAB_BACKUP" ]]; then
+        if "$FSTAB_HELPER" restore --file "$FSTAB_FILE" "$FSTAB_BACKUP" 2>/dev/null; then
+            echo "    Restored fstab: $FSTAB_FILE" >&2
+            rm -f -- "$FSTAB_BACKUP" 2>/dev/null
+            FSTAB_BACKUP=""
+            sudo systemctl daemon-reload 2>/dev/null
+        else
+            echo "    WARNING: could not restore fstab; backup kept at $FSTAB_BACKUP" >&2
+        fi
+    fi
     systemctl --user disable --now tmpfs-bind-mounts-fifo-rotation.service 2>/dev/null
     rm -f "$HOME/.config/systemd/user/tmpfs-bind-mounts-fifo-rotation.service"
     rm -f "$HOME/.local/bin/tmpfs-bind-mounts-fifo-rotation.sh"
@@ -567,8 +594,16 @@ done
 sudo systemctl daemon-reload
 sudo systemctl enable --now "${MOUNT_UNITS_INSTALLED[@]}"
 
+STEP="configuring fstab gvfs visibility"
+echo ">>> 3. Hiding mounts from gvfs/Nautilus (fstab metadata)..."
+FSTAB_BACKUP="$(mktemp)"
+cp -- "$FSTAB_FILE" "$FSTAB_BACKUP"
+"$FSTAB_HELPER" apply --file "$FSTAB_FILE" "${TARGET_PATHS[@]}"
+sudo systemctl daemon-reload
+systemctl --user try-restart gvfs-udisks2-volume-monitor.service >/dev/null 2>&1 || true
+
 STEP="restoring preserved contents"
-echo ">>> 3. Restoring preserved contents..."
+echo ">>> 4. Restoring preserved contents..."
 for i in "${!STAGED_DIRS[@]}"; do
     dir="${STAGED_DIRS[$i]}"
     staging="${STAGED_BACKUPS[$i]}"
@@ -584,7 +619,7 @@ for i in "${!STAGED_DIRS[@]}"; do
 done
 
 STEP="installing user rotation service"
-echo ">>> 4. Installing FIFO rotation script and user service..."
+echo ">>> 5. Installing FIFO rotation script and user service..."
 install -m 755 "$SCRIPT_DIR/src/bin/tmpfs-bind-mounts-fifo-rotation.sh" "$HOME/.local/bin/"
 install -m 644 "$SCRIPT_DIR/src/systemd/user/tmpfs-bind-mounts-fifo-rotation.service" "$HOME/.config/systemd/user/"
 
@@ -592,6 +627,11 @@ systemctl --user daemon-reload
 systemctl --user enable --now tmpfs-bind-mounts-fifo-rotation.service
 
 trap - ERR
+
+if [[ -n "$FSTAB_BACKUP" && -f "$FSTAB_BACKUP" ]]; then
+    rm -f -- "$FSTAB_BACKUP"
+    FSTAB_BACKUP=""
+fi
 
 STEP="done"
 echo ">>> Done!"
